@@ -1,72 +1,282 @@
-# Friday — Local AI Assistant
+# Friday
 
-Friday is a lightweight, event-driven, cross-platform (macOS & Windows) local AI assistant powered by Ollama and modular plugins.
-
----
-
-## Features (Phase 1)
-
-- **Streaming local LLM chat** (`ollama`, configurable `keep_alive`, default `2m`)
-- **Hybrid routing (`CHAT` vs `SEARCH`)**: rule-based keywords first, short `YES/NO` LLM fallback only when unsure
-- **Grounded web search**: DuckDuckGo (`ddgs`), parallel page fetch (`httpx`, `8 s` timeout, `1 MB` cap), extraction (`trafilatura`, `1500` chars), snippet fallback, and inline `[1]` citations
-- **Follow-up query rewriting & token-budgeted history**: keeps system prompt + drops oldest turns within `num_ctx = 4096`
-- **10-minute LRU search cache** & graceful offline error handling
-- **Cross-platform paths & legacy migration**: stores config/data/logs under `platformdirs` (`friday`) and migrates legacy `assistant` folders once without deleting or overwriting existing files
+Friday is a lightweight, local AI assistant for your terminal.
+It supports conversational chat with history and grounded web search.
+All inference runs locally on your machine using Ollama.
 
 ---
 
-## Setup & Reinstall
+## Requirements
 
-### macOS (`zsh` / `bash`)
+- Python 3.11 or newer
+- Ollama installed locally
+- 8 GB RAM minimum (16 GB recommended)
+- Internet connection (only required when a query triggers web search)
+
+---
+
+## Install
+
+### macOS
+
+1. Install Python 3.11+ (from [python.org](https://www.python.org/downloads/) or Homebrew):
+
 ```bash
-cd assistant
-python3.11 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
+brew install python@3.11
 ```
 
-### Windows (`PowerShell`)
-```powershell
-cd assistant
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+2. Install Ollama (from [ollama.com/download](https://ollama.com/download) or Homebrew), start it, and pull the default model:
+
+```bash
+brew install ollama
+ollama serve
 ```
 
-Pull the default small model in Ollama:
+In a new terminal window, pull the 3B Q4 model:
+
 ```bash
 ollama pull llama3.2:3b
 ```
 
+3. Create and activate a virtual environment, then install Friday:
+
+```bash
+cd assistant
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+```
+
+### Windows
+
+1. Install Python 3.11+ from [python.org](https://www.python.org/downloads/) (check **Add python.exe to PATH** during installation).
+
+2. Install Ollama from [ollama.com/download](https://ollama.com/download), open it, and pull the default model in PowerShell:
+
+```powershell
+ollama pull llama3.2:3b
+```
+
+3. If PowerShell blocks activation scripts, allow local scripts for your user once:
+
+```powershell
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+```
+
+4. Create and activate a virtual environment, then install Friday:
+
+```powershell
+cd assistant
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e .
+```
+
 ---
 
-## Usage
+## Run
+
+Start an interactive chat session:
 
 ```bash
 friday chat
 ```
 
-*(Temporary deprecated alias: `assistant chat` prints a deprecation warning and forwards to `friday chat`.)*
+Start chat with per-reply timing, tokens per second, RAM usage, and error details:
+
+```bash
+friday chat --debug
+```
+
+Check Friday and Ollama resource usage once:
+
+```bash
+friday stats
+```
+
+### In-Chat Commands
+
+- `/stats` — Print Friday process RAM, CPU, threads, and loaded Ollama model stats once.
+- `exit` or `quit` (also `/exit`, `/quit`, or `Ctrl+D`) — Unload the model and exit.
+
+*(Note: `assistant chat` still works as a temporary deprecated alias and prints a warning.)*
 
 ---
 
 ## Configuration
 
-Default settings live in [config/default.toml](config/default.toml). You can override settings in your OS user config directory (`friday/config.toml` via `platformdirs`), for example:
+Default settings are stored in [config/default.toml](config/default.toml).
+To customize Friday, create a `config.toml` file in your OS user configuration folder:
+
+- **macOS:** `~/Library/Application Support/friday/config.toml`
+- **Windows:** `%LOCALAPPDATA%\friday\config.toml`
+
+You can print the exact path on your machine with:
+
+```bash
+python -c "from friday.platform.paths import get_app_paths; print(get_app_paths().user_config_file)"
+```
+
+On first run, if an older `assistant` config or data folder exists, Friday copies its files once without deleting the old folder or overwriting existing files.
+
+### Key Options
+
+Example `config.toml` overrides:
 
 ```toml
 [persona]
 name = "Friday"
 
+[llm]
+keep_alive = "2m"
+num_ctx = 4096
+
 [plugins.llm.ollama]
 model = "llama3.2:3b"
-keep_alive = "2m"
+host = "http://localhost:11434"
+temperature = 0.7
+
+[search]
+provider = "ddg"
+max_results = 3
+page_chars = 1500
+timeout = 8.0
+cache_ttl = 600
+
+[router]
+use_llm_fallback = false
+```
+
+- `model` — Ollama model tag (default `llama3.2:3b`, suited for 8 GB RAM).
+- `keep_alive` — How long Ollama keeps the model in memory after a reply (default `"2m"`).
+- `num_ctx` — Context window size in tokens (default `4096`).
+- `search.*` — Controls DuckDuckGo result count (`max_results`), page text limit (`page_chars`), HTTP timeout (`timeout`), and cache lifetime in seconds (`cache_ttl`).
+- `router.use_llm_fallback` — Keeps routing fast and rule-based when `false` (default).
+
+---
+
+## Resource Usage
+
+### Expected RAM and CPU
+
+| Component | Idle RAM | Active RAM | Idle CPU | Active CPU |
+| :--- | :--- | :--- | :--- | :--- |
+| Friday (`python`) | ~35–50 MB | ~50–120 MB | ~0% | Low (network/parsing) |
+| Ollama (`llama3.2:3b` Q4) | 0 MB (after `keep_alive`) | ~2.0–2.5 GB | ~0% | High during token generation |
+
+### How to Measure
+
+Check both Friday and Ollama in one command:
+
+```bash
+friday stats
+```
+
+Check loaded Ollama models directly:
+
+```bash
+ollama ps
+```
+
+**macOS:**
+
+```bash
+top -pid $(pgrep -f "friday")
+```
+
+Or open **Activity Monitor** and filter for `friday` and `ollama`.
+
+**Windows (PowerShell):**
+
+```powershell
+Get-Process | Where-Object { $_.ProcessName -match "python|friday|ollama" } | Select-Object ProcessName, Id, CPU, @{Name="RAM_MB";Expression={[math]::Round($_.WorkingSet64 / 1MB, 1)}}
+```
+
+### Tips to Reduce RAM
+
+- Lower `keep_alive` in `[llm]` (e.g., `keep_alive = "30s"` or `"0"`) so Ollama unloads model weights sooner.
+- Lower `num_ctx` in `[llm]` (e.g., `num_ctx = 2048`) to shrink KV-cache memory usage.
+- Use a smaller quantized model in `[plugins.llm.ollama]` (e.g., `llama3.2:1b`).
+
+---
+
+## Running the Tests
+
+Install dev dependencies and run `pytest`:
+
+### macOS
+
+```bash
+cd assistant
+source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
+```
+
+### Windows (PowerShell)
+
+```powershell
+cd assistant
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+pytest
 ```
 
 ---
 
-## Running Tests
+## Troubleshooting
 
-```bash
-pytest
+**Ollama not running**
+- Symptom: `friday stats` prints `Ollama: not reachable` or replies fail.
+- Fix: Start Ollama (`ollama serve` on macOS, or launch the Ollama desktop app on Windows and macOS).
+
+**Model not pulled**
+- Symptom: Ollama returns a model-not-found error during chat.
+- Fix: Pull the configured model:
+  ```bash
+  ollama pull llama3.2:3b
+  ```
+
+**`friday: command not found`**
+- Symptom: Shell cannot find `friday`.
+- Fix: Ensure your virtual environment is activated (`source .venv/bin/activate` on macOS, `.\.venv\Scripts\Activate.ps1` on Windows) and `pip install -e .` completed without errors.
+
+**Web search failing**
+- Symptom: Search prints `Web search failed` and falls back to local model knowledge.
+- Fix: Check your internet connection. Run `friday chat --debug` to print the exact exception type and message. DuckDuckGo rate limits and timeouts are retried once automatically.
+
+**PowerShell script blocked on Windows**
+- Symptom: `Activate.ps1 cannot be loaded because running scripts is disabled on this system`.
+- Fix: Run once in PowerShell:
+  ```powershell
+  Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+  ```
+
+---
+
+## Project Structure
+
+```text
+assistant/
+├── config/                   # Default TOML configuration shipped with Friday
+├── src/friday/               # Main Python package source code
+│   ├── cli/                  # Typer CLI commands (`friday chat`, `friday stats`)
+│   ├── core/                 # Config, logging, registry, router, cache, stats, lifecycle
+│   ├── interfaces/           # Abstract plugin interfaces (LLM, Search, Tool)
+│   ├── platform/             # OS-specific paths, migration, and process helpers
+│   └── plugins/              # Concrete LLM and search plugin implementations
+├── tests/                    # Automated pytest unit and integration tests
+├── pyproject.toml            # Package metadata, dependencies, and CLI entry points
+└── README.md                 # Project setup, usage, and documentation
 ```
+
+---
+
+## Roadmap
+
+- **Phase 1: Chat + Web Search** — Done (streaming Ollama chat, history trimming, DuckDuckGo search, citations, resource monitoring).
+- **Phase 2: Memory** — Planned (persistent local SQLite memory store and recall).
+- **Phase 3: Tools** — Planned (sandboxed local tools behind the `Tool` interface).
+- **Phase 4: Agent & Packaging** — Planned (multi-step tool use and standalone distribution).
+
+Voice (STT/TTS) and an always-on background service are not planned.

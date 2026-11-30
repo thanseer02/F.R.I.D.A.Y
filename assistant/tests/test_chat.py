@@ -10,6 +10,7 @@ from friday.cli.main import run_chat_loop
 from friday.core.config import AssistantConfig, PersonaSection, build_system_prompt
 from friday.core.events import Event, EventBus
 from friday.core.lifecycle import AppLifecycle
+from friday.core.stats import OllamaModelStatus, ProcessStats, ResourceStats
 from friday.interfaces.llm import ChatMessage, LLMBackend
 from friday.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
 from friday.platform.paths import AppPaths
@@ -243,7 +244,44 @@ async def test_chat_loop_debug_flag_prints_search_exception_and_continues() -> N
 
     rendered = "".join(outputs)
     assert "[debug] SearchError: Simulated offline search failure" in rendered
+    assert "[debug] time:" in rendered
+    assert "tok/s | Friday RAM:" in rendered
     assert "Friday: Local reply.\n" in rendered
+
+
+@pytest.mark.asyncio
+async def test_chat_loop_stats_command_prints_once_without_touching_history() -> None:
+    backend = FakeBackend(("Unused",))
+    prompts = iter(["/stats", "exit"])
+    outputs: list[str] = []
+
+    async def fake_input(_prompt: str) -> str:
+        return next(prompts)
+
+    def fake_output(text: str, newline: bool = False) -> None:
+        outputs.append(text + ("\n" if newline else ""))
+
+    async def fake_collector(_host: str) -> ResourceStats:
+        return ResourceStats(
+            process=ProcessStats(ram_mb=42.5, cpu_percent=1.2, threads=5),
+            ollama_reachable=True,
+            ollama_models=[
+                OllamaModelStatus(name="llama3.2:3b", ram_mb=2048.0, expires_in_seconds=90.0)
+            ],
+        )
+
+    history = await run_chat_loop(
+        backend,
+        read_input=fake_input,
+        write_output=fake_output,
+        stats_collector=fake_collector,
+    )
+
+    rendered = "".join(outputs)
+    assert "Friday process: RAM 42.5 MB | CPU 1.2% | Threads 5" in rendered
+    assert "Ollama model: llama3.2:3b | RAM 2048.0 MB | Unload in 1m 30s" in rendered
+    assert backend.calls == []
+    assert history == [ChatMessage(role="system", content=build_system_prompt("Friday"))]
 
 
 @pytest.mark.asyncio

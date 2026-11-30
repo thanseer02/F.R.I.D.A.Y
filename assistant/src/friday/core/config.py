@@ -44,6 +44,13 @@ class PersonaSection(BaseModel):
         return cleaned
 
 
+class LLMSection(BaseModel):
+    """Top-level LLM memory and context settings."""
+
+    keep_alive: str | int = "2m"
+    num_ctx: int = Field(default=4096, ge=256)
+
+
 class LLMBackendEntry(BaseModel):
     """Configuration for a single LLM backend plugin."""
 
@@ -148,6 +155,7 @@ class AssistantConfig(BaseModel):
 
     app: AppSection = Field(default_factory=AppSection)
     persona: PersonaSection = Field(default_factory=PersonaSection)
+    llm: LLMSection = Field(default_factory=LLMSection)
     plugins: PluginsSection = Field(default_factory=PluginsSection)
     search: SearchSection = Field(default_factory=SearchSection)
     router: RouterSection = Field(default_factory=RouterSection)
@@ -213,8 +221,23 @@ def load_config(
         app_name = str(merged.get("app", {}).get("name", "friday"))
         user_config_path = get_app_paths(app_name).user_config_file
 
+    user_data: dict[str, Any] = {}
     if user_config_path.is_file():
         user_data = _read_toml(user_config_path)
         merged = deep_merge(merged, user_data)
+
+    # Propagate [llm] keep_alive/num_ctx overrides to the active plugin entry
+    # unless the user config explicitly overrode that plugin entry directly.
+    user_llm = user_data.get("llm")
+    if isinstance(user_llm, dict):
+        active_name = str(merged.get("plugins", {}).get("llm", {}).get("active", "ollama"))
+        active_entry = merged.get("plugins", {}).get("llm", {}).get(active_name)
+        user_active_entry = (
+            user_data.get("plugins", {}).get("llm", {}).get(active_name, {})
+        )
+        if isinstance(active_entry, dict):
+            for key in ("keep_alive", "num_ctx"):
+                if key in user_llm and key not in user_active_entry:
+                    active_entry[key] = user_llm[key]
 
     return AssistantConfig.model_validate(merged)

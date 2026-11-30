@@ -1,4 +1,4 @@
-"""Typer CLI implementing `friday chat` with history, persona, and grounded web search."""
+"""Typer CLI implementing `friday chat` and `friday stats`."""
 
 from __future__ import annotations
 
@@ -7,17 +7,19 @@ from collections.abc import Awaitable, Callable, Sequence
 import logging
 from pathlib import Path
 import sys
+import time
 from typing import Optional
 
 import typer
 
 from friday.core.cache import SearchCache
-from friday.core.config import AssistantConfig, build_system_prompt
+from friday.core.config import AssistantConfig, build_system_prompt, load_config
 from friday.core.conversation import ConversationManager
 from friday.core.grounding import build_grounded_messages, format_sources_footer
 from friday.core.lifecycle import AppLifecycle
 from friday.core.query_rewriter import rewrite_query
 from friday.core.router import route_message
+from friday.core.stats import ResourceStats, collect_stats, format_stats, get_process_ram_mb
 from friday.interfaces.llm import ChatMessage, LLMBackend
 from friday.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
 
@@ -30,6 +32,7 @@ app = typer.Typer(
 InputReader = Callable[[str], Awaitable[str]]
 OutputWriter = Callable[[str, bool], None]
 PageFetcher = Callable[..., Awaitable[list[PageContent]]]
+StatsCollector = Callable[[str], Awaitable[ResourceStats]]
 
 
 async def _default_input(prompt: str) -> str:
@@ -64,14 +67,29 @@ async def _stream_reply(
     messages: Sequence[ChatMessage],
     writer: OutputWriter,
     speaker_label: str,
+    *,
+    debug: bool = False,
 ) -> str:
     writer(f"{speaker_label}: ", False)
+    started = time.perf_counter()
     chunks: list[str] = []
     async for chunk in backend.chat(messages, stream=True):
         chunks.append(chunk)
         writer(chunk, False)
     writer("", True)
-    return "".join(chunks)
+
+    reply = "".join(chunks)
+    if debug:
+        elapsed = time.perf_counter() - started
+        est_tokens = max(1, round(len(reply) / 4)) if reply else 0
+        tok_per_sec = est_tokens / max(elapsed, 1e-6)
+        ram_mb = get_process_ram_mb()
+        writer(
+            f"[debug] time: {elapsed:.2f}s | speed: {tok_per_sec:.1f} tok/s | "
+            f"Friday RAM: {ram_mb:.1f} MB",
+            True,
+        )
+    return reply
 
 
 async def _answer_without_search(
@@ -82,6 +100,7 @@ async def _answer_without_search(
     writer: OutputWriter,
     persona_name: str,
     reason: str,
+    debug: bool = False,
 ) -> None:
     """Inform the user search was unavailable, then answer from model knowledge."""
     writer(
@@ -101,7 +120,13 @@ async def _answer_without_search(
             ),
         )
     try:
-        reply = await _stream_reply(backend, fallback_messages, writer, persona_name)
+        reply = await _stream_reply(
+            backend,
+            fallback_messages,
+            writer,
+            persona_name,
+            debug=debug,
+        )
     except Exception:
         writer("", True)
         writer(
@@ -122,15 +147,17 @@ async def run_chat_loop(
     config: AssistantConfig | None = None,
     cache: SearchCache | None = None,
     page_fetcher: PageFetcher | None = None,
+    stats_collector: StatsCollector | None = None,
     on_activity: Callable[[], None] | None = None,
     debug: bool = False,
     logger: logging.Logger | None = None,
 ) -> list[ChatMessage]:
-    """Run an interactive streaming chat loop with history and optional web search."""
+    """Run an interactive streaming chat loop with history, web search, and /stats."""
     reader = read_input or _default_input
     writer = write_output or _default_output
     cfg = config or AssistantConfig()
     fetcher = page_fetcher or _default_page_fetcher
+    collector = stats_collector or collect_stats
     log = logger or logging.getLogger("friday")
 
     persona_name = cfg.persona.name
@@ -141,7 +168,8 @@ async def run_chat_loop(
     )
 
     active_llm_cfg = cfg.plugins.llm.get_backend_configs().get(cfg.plugins.llm.active)
-    num_ctx = active_llm_cfg.num_ctx if active_llm_cfg is not None else 4096
+    num_ctx = active_llm_cfg.num_ctx if active_llm_cfg is not None else cfg.llm.num_ctx
+    ollama_host = active_llm_cfg.host if active_llm_cfg is not None else "http://localhost:11434"
 
     conversation = ConversationManager(
         num_ctx=num_ctx,
@@ -149,7 +177,7 @@ async def run_chat_loop(
     )
     search_cache = cache or SearchCache(ttl_seconds=float(cfg.search.cache_ttl))
 
-    writer("Type 'exit' or 'quit' to end the session.", True)
+    writer("Type 'exit' or 'quit' to end the session. Type '/stats' for resource usage.", True)
 
     try:
         while True:
@@ -164,6 +192,10 @@ async def run_chat_loop(
                 continue
             if stripped.lower() in {"exit", "quit", "/exit", "/quit"}:
                 break
+            if stripped.lower() == "/stats":
+                stats = await collector(ollama_host)
+                writer(format_stats(stats), True)
+                continue
 
             if on_activity is not None:
                 on_activity()
@@ -212,6 +244,7 @@ async def run_chat_loop(
                         writer=writer,
                         persona_name=persona_name,
                         reason="Web search failed.",
+                        debug=debug,
                     )
                     continue
 
@@ -223,6 +256,7 @@ async def run_chat_loop(
                         writer=writer,
                         persona_name=persona_name,
                         reason=f"No web results found for '{search_query}'.",
+                        debug=debug,
                     )
                     continue
 
@@ -244,6 +278,7 @@ async def run_chat_loop(
                         grounded_messages,
                         writer,
                         persona_name,
+                        debug=debug,
                     )
                 except Exception as exc:
                     log.error("LLM generation failed (%s): %s", type(exc).__name__, exc)
@@ -271,6 +306,7 @@ async def run_chat_loop(
                         conversation.get_messages(),
                         writer,
                         persona_name,
+                        debug=debug,
                     )
                 except Exception as exc:
                     log.error("LLM generation failed (%s): %s", type(exc).__name__, exc)
@@ -315,6 +351,14 @@ async def _run_chat_session(config_path: Optional[Path], debug: bool) -> None:
         await lifecycle.shutdown()
 
 
+async def _run_stats_command(config_path: Optional[Path]) -> str:
+    cfg = load_config(user_config_path=config_path)
+    active_llm_cfg = cfg.plugins.llm.get_backend_configs().get(cfg.plugins.llm.active)
+    ollama_host = active_llm_cfg.host if active_llm_cfg is not None else "http://localhost:11434"
+    stats = await collect_stats(ollama_host)
+    return format_stats(stats)
+
+
 @app.callback()
 def cli_root() -> None:
     """Friday local AI assistant CLI."""
@@ -331,11 +375,25 @@ def chat_command(
     debug: bool = typer.Option(
         False,
         "--debug",
-        help="Show real error types and messages in chat output.",
+        help="Show response timing, tok/s, RAM usage, and error details.",
     ),
 ) -> None:
     """Start an interactive streaming chat session with history and web search."""
     asyncio.run(_run_chat_session(config, debug))
+
+
+@app.command("stats")
+def stats_command(
+    config: Optional[Path] = typer.Option(
+        None,
+        "--config",
+        "-c",
+        help="Optional override TOML configuration file.",
+    ),
+) -> None:
+    """Print Friday process and local Ollama resource usage once."""
+    output = asyncio.run(_run_stats_command(config))
+    _default_output(output, newline=True)
 
 
 def main() -> None:
