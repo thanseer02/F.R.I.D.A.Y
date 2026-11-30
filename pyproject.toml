@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=58.0.4", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "friday-llm"
+version = "0.1.0"
+description = "F.R.I.D.A.Y — A GPT-style Large Language Model built completely from scratch in Python and PyTorch."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "torch>=2.8.0,<3.0.0",
+    "numpy>=2.0.0,<3.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "ruff>=0.4.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-v"
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+src = ["src", "tests", "scripts"]

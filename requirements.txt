@@ -1,0 +1,7 @@
+# Core runtime dependencies (no pretrained model or inference engine packages)
+torch>=2.8.0,<3.0.0
+numpy>=2.0.0,<3.0.0
+
+# Optional development dependencies (install via `pip install -e ".[dev]"`):
+# pytest>=7.0.0
+# ruff>=0.4.0

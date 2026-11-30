@@ -1,0 +1,68 @@
+{
+  "seed": 42,
+  "device": "auto",
+  "data": {
+    "raw_data_dir": "data/raw",
+    "processed_data_dir": "data/processed",
+    "train_split": 0.9,
+    "val_split": 0.1,
+    "num_workers": 0,
+    "encoding": "utf-8"
+  },
+  "tokenizer": {
+    "tokenizer_type": "bpe",
+    "vocab_size": 4096,
+    "min_frequency": 2,
+    "special_tokens": [
+      "<|pad|>",
+      "<|unk|>",
+      "<|bos|>",
+      "<|eos|>"
+    ],
+    "save_dir": "data/processed/tokenizer"
+  },
+  "model": {
+    "vocab_size": 4096,
+    "context_length": 256,
+    "d_model": 256,
+    "n_heads": 4,
+    "n_layers": 4,
+    "d_ff": 1024,
+    "dropout": 0.1,
+    "bias": false,
+    "positional_encoding": "learned",
+    "tie_weights": true,
+    "init_std": 0.02
+  },
+  "training": {
+    "batch_size": 16,
+    "gradient_accumulation_steps": 2,
+    "max_steps": 5000,
+    "learning_rate": 0.0003,
+    "min_learning_rate": 0.00003,
+    "weight_decay": 0.1,
+    "beta1": 0.9,
+    "beta2": 0.95,
+    "grad_clip": 1.0,
+    "warmup_steps": 200,
+    "eval_interval": 250,
+    "eval_steps": 20,
+    "log_interval": 25,
+    "checkpoint_interval": 500,
+    "checkpoint_dir": "checkpoints",
+    "dtype": "float32"
+  },
+  "generation": {
+    "max_new_tokens": 128,
+    "temperature": 0.8,
+    "top_k": 40,
+    "top_p": 0.95,
+    "do_sample": true
+  },
+  "logging": {
+    "level": "INFO",
+    "log_dir": "logs",
+    "log_to_file": true,
+    "experiment_name": "friday_gpt_m2_small"
+  }
+}
