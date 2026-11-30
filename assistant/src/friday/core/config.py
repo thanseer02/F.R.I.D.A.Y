@@ -120,16 +120,25 @@ class SearchSection(BaseModel):
 class RouterSection(BaseModel):
     """Rule-based and LLM-fallback router settings."""
 
+    use_llm_fallback: bool = False
     keywords: list[str] = Field(
         default_factory=lambda: [
             "latest",
             "news",
             "today",
+            "now",
+            "current",
+            "currently",
             "price",
             "weather",
             "score",
-            "who is",
-            "current",
+            "recent",
+            "this week",
+            "this month",
+            "this year",
+            "stock",
+            "exchange rate",
+            "release date",
         ]
     )
 

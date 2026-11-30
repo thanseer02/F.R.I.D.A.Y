@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+import logging
 from pathlib import Path
 import sys
 from typing import Optional
@@ -73,6 +74,44 @@ async def _stream_reply(
     return "".join(chunks)
 
 
+async def _answer_without_search(
+    *,
+    backend: LLMBackend,
+    conversation: ConversationManager,
+    user_text: str,
+    writer: OutputWriter,
+    persona_name: str,
+    reason: str,
+) -> None:
+    """Inform the user search was unavailable, then answer from model knowledge."""
+    writer(
+        f"{persona_name}: {reason} Answering from my own knowledge (may be out of date).",
+        True,
+    )
+    conversation.add_user_message(user_text)
+    messages = conversation.get_messages()
+    fallback_messages = list(messages)
+    if fallback_messages and fallback_messages[0].role == "system":
+        fallback_messages[0] = ChatMessage(
+            role="system",
+            content=(
+                f"{fallback_messages[0].content} "
+                "Live web search failed; answer from your own knowledge and briefly note "
+                "that your answer may be out of date if the topic is time-sensitive."
+            ),
+        )
+    try:
+        reply = await _stream_reply(backend, fallback_messages, writer, persona_name)
+    except Exception:
+        writer("", True)
+        writer(
+            f"{persona_name}: Sorry, the local LLM failed to respond. Is Ollama running?",
+            True,
+        )
+        return
+    conversation.add_assistant_message(reply)
+
+
 async def run_chat_loop(
     backend: LLMBackend,
     *,
@@ -84,12 +123,15 @@ async def run_chat_loop(
     cache: SearchCache | None = None,
     page_fetcher: PageFetcher | None = None,
     on_activity: Callable[[], None] | None = None,
+    debug: bool = False,
+    logger: logging.Logger | None = None,
 ) -> list[ChatMessage]:
     """Run an interactive streaming chat loop with history and optional web search."""
     reader = read_input or _default_input
     writer = write_output or _default_output
     cfg = config or AssistantConfig()
     fetcher = page_fetcher or _default_page_fetcher
+    log = logger or logging.getLogger("friday")
 
     persona_name = cfg.persona.name
     effective_system_prompt = (
@@ -133,6 +175,7 @@ async def run_chat_loop(
                     stripped,
                     keywords=cfg.router.keywords,
                     backend=backend,
+                    use_llm_fallback=cfg.router.use_llm_fallback,
                 )
 
             if route == "SEARCH" and search_provider is not None:
@@ -154,18 +197,32 @@ async def run_chat_loop(
                         )
                         if results:
                             search_cache.set(search_query, cfg.search.max_results, results)
-                except (SearchError, Exception):
-                    writer(
-                        f"{persona_name}: Sorry, I couldn't complete the web search right now "
-                        "(check your internet connection or try again).",
-                        True,
+                except (SearchError, Exception) as exc:
+                    log.error(
+                        "Web search failed (%s): %s",
+                        type(exc).__name__,
+                        exc,
+                    )
+                    if debug:
+                        writer(f"[debug] {type(exc).__name__}: {exc}", True)
+                    await _answer_without_search(
+                        backend=backend,
+                        conversation=conversation,
+                        user_text=stripped,
+                        writer=writer,
+                        persona_name=persona_name,
+                        reason="Web search failed.",
                     )
                     continue
 
                 if not results:
-                    writer(
-                        f"{persona_name}: I searched for '{search_query}' but found no results.",
-                        True,
+                    await _answer_without_search(
+                        backend=backend,
+                        conversation=conversation,
+                        user_text=stripped,
+                        writer=writer,
+                        persona_name=persona_name,
+                        reason=f"No web results found for '{search_query}'.",
                     )
                     continue
 
@@ -188,8 +245,11 @@ async def run_chat_loop(
                         writer,
                         persona_name,
                     )
-                except Exception:
+                except Exception as exc:
+                    log.error("LLM generation failed (%s): %s", type(exc).__name__, exc)
                     writer("", True)
+                    if debug:
+                        writer(f"[debug] {type(exc).__name__}: {exc}", True)
                     writer(
                         f"{persona_name}: Sorry, the local LLM failed to generate a response.",
                         True,
@@ -212,8 +272,11 @@ async def run_chat_loop(
                         writer,
                         persona_name,
                     )
-                except Exception:
+                except Exception as exc:
+                    log.error("LLM generation failed (%s): %s", type(exc).__name__, exc)
                     writer("", True)
+                    if debug:
+                        writer(f"[debug] {type(exc).__name__}: {exc}", True)
                     writer(
                         f"{persona_name}: Sorry, the local LLM failed to respond. Is Ollama running?",
                         True,
@@ -229,8 +292,12 @@ async def run_chat_loop(
     return conversation.get_messages()
 
 
-async def _run_chat_session(config_path: Optional[Path]) -> None:
+async def _run_chat_session(config_path: Optional[Path], debug: bool) -> None:
     lifecycle = AppLifecycle.from_config_files(user_config_path=config_path)
+    if debug:
+        lifecycle.logger.setLevel(logging.DEBUG)
+        for handler in lifecycle.logger.handlers:
+            handler.setLevel(logging.DEBUG)
     await lifecycle.startup()
     try:
         backend = lifecycle.get_active_llm()
@@ -241,6 +308,8 @@ async def _run_chat_session(config_path: Optional[Path]) -> None:
             search_provider=search_provider,
             config=lifecycle.config,
             on_activity=lifecycle.touch_activity,
+            debug=debug,
+            logger=lifecycle.logger,
         )
     finally:
         await lifecycle.shutdown()
@@ -259,9 +328,14 @@ def chat_command(
         "-c",
         help="Optional override TOML configuration file.",
     ),
+    debug: bool = typer.Option(
+        False,
+        "--debug",
+        help="Show real error types and messages in chat output.",
+    ),
 ) -> None:
     """Start an interactive streaming chat session with history and web search."""
-    asyncio.run(_run_chat_session(config))
+    asyncio.run(_run_chat_session(config, debug))
 
 
 def main() -> None:

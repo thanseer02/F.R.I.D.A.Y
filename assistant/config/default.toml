@@ -30,20 +30,22 @@ factory = "friday.plugins.search.ddg_provider:create_ddg_provider"
 max_results = 3
 
 [router]
+use_llm_fallback = false
 keywords = [
   "latest",
   "news",
   "today",
+  "now",
+  "current",
+  "currently",
   "price",
   "weather",
   "score",
-  "who is",
-  "current",
-  "currently",
   "recent",
-  "2025",
-  "2026",
-  "release date",
+  "this week",
+  "this month",
+  "this year",
   "stock",
-  "exchange rate"
+  "exchange rate",
+  "release date"
 ]

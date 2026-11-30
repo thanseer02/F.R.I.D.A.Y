@@ -60,6 +60,7 @@ def test_search_and_router_config_defaults_and_override(tmp_path: Path) -> None:
     assert cfg.search.timeout == 8.0
     assert cfg.search.cache_ttl == 120
     assert "ddg" in cfg.search.providers
+    assert cfg.router.use_llm_fallback is False
     assert "latest" in cfg.router.keywords
 
 

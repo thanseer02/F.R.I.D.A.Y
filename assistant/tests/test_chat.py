@@ -183,8 +183,8 @@ async def test_chat_loop_integration_with_search_grounding_and_clean_history() -
 
 
 @pytest.mark.asyncio
-async def test_chat_loop_handles_search_failure_gracefully() -> None:
-    backend = FakeBackend(("Unused",))
+async def test_chat_loop_handles_search_failure_gracefully(caplog: pytest.LogCaptureFixture) -> None:
+    backend = FakeBackend(("Fallback ", "answer from local model."))
     failing_search = FakeSearchProvider(fail=True)
     prompts = iter(["latest news today", "exit"])
     outputs: list[str] = []
@@ -195,18 +195,55 @@ async def test_chat_loop_handles_search_failure_gracefully() -> None:
     def fake_output(text: str, newline: bool = False) -> None:
         outputs.append(text + ("\n" if newline else ""))
 
-    history = await run_chat_loop(
+    with caplog.at_level("ERROR", logger="friday"):
+        history = await run_chat_loop(
+            backend,
+            read_input=fake_input,
+            write_output=fake_output,
+            search_provider=failing_search,
+            config=AssistantConfig(),
+            debug=False,
+        )
+
+    rendered = "".join(outputs)
+    assert "Web search failed." in rendered
+    assert "may be out of date" in rendered
+    assert "Friday: Fallback answer from local model.\n" in rendered
+    assert "[debug]" not in rendered
+    assert any("SearchError" in rec.message for rec in caplog.records)
+    assert history == [
+        ChatMessage(role="system", content=build_system_prompt("Friday")),
+        ChatMessage(role="user", content="latest news today"),
+        ChatMessage(role="assistant", content="Fallback answer from local model."),
+    ]
+    assert backend.unloaded is True
+
+
+@pytest.mark.asyncio
+async def test_chat_loop_debug_flag_prints_search_exception_and_continues() -> None:
+    backend = FakeBackend(("Local ", "reply."))
+    failing_search = FakeSearchProvider(fail=True)
+    prompts = iter(["weather today", "exit"])
+    outputs: list[str] = []
+
+    async def fake_input(_prompt: str) -> str:
+        return next(prompts)
+
+    def fake_output(text: str, newline: bool = False) -> None:
+        outputs.append(text + ("\n" if newline else ""))
+
+    await run_chat_loop(
         backend,
         read_input=fake_input,
         write_output=fake_output,
         search_provider=failing_search,
         config=AssistantConfig(),
+        debug=True,
     )
 
     rendered = "".join(outputs)
-    assert "Friday: Sorry, I couldn't complete the web search right now" in rendered
-    assert history == [ChatMessage(role="system", content=build_system_prompt("Friday"))]
-    assert backend.unloaded is True
+    assert "[debug] SearchError: Simulated offline search failure" in rendered
+    assert "Friday: Local reply.\n" in rendered
 
 
 @pytest.mark.asyncio
