@@ -1,17 +1,24 @@
-"""Typer CLI implementing `assistant chat` via the plugin registry."""
+"""Typer CLI implementing `assistant chat` with history and grounded web search."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 import sys
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 
+from assistant.core.cache import SearchCache
+from assistant.core.config import AssistantConfig
+from assistant.core.conversation import ConversationManager
+from assistant.core.grounding import build_grounded_messages, format_sources_footer
 from assistant.core.lifecycle import AppLifecycle
+from assistant.core.query_rewriter import rewrite_query
+from assistant.core.router import route_message
 from assistant.interfaces.llm import ChatMessage, LLMBackend
+from assistant.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
 
 app = typer.Typer(
     name="assistant",
@@ -21,6 +28,7 @@ app = typer.Typer(
 
 InputReader = Callable[[str], Awaitable[str]]
 OutputWriter = Callable[[str, bool], None]
+PageFetcher = Callable[..., Awaitable[list[PageContent]]]
 
 
 async def _default_input(prompt: str) -> str:
@@ -33,20 +41,60 @@ def _default_output(text: str, newline: bool = False) -> None:
     sys.stdout.flush()
 
 
+async def _default_page_fetcher(
+    results: Sequence[SearchResult],
+    *,
+    timeout: float,
+    max_bytes: int,
+    max_chars: int,
+) -> list[PageContent]:
+    from assistant.plugins.search.reader import fetch_all_pages
+
+    return await fetch_all_pages(
+        results,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        max_chars=max_chars,
+    )
+
+
+async def _stream_reply(
+    backend: LLMBackend,
+    messages: Sequence[ChatMessage],
+    writer: OutputWriter,
+) -> str:
+    writer("Assistant: ", False)
+    chunks: list[str] = []
+    async for chunk in backend.chat(messages, stream=True):
+        chunks.append(chunk)
+        writer(chunk, False)
+    writer("", True)
+    return "".join(chunks)
+
+
 async def run_chat_loop(
     backend: LLMBackend,
     *,
     read_input: InputReader | None = None,
     write_output: OutputWriter | None = None,
     system_prompt: str | None = None,
+    search_provider: SearchProvider | None = None,
+    config: AssistantConfig | None = None,
+    cache: SearchCache | None = None,
+    page_fetcher: PageFetcher | None = None,
+    on_activity: Callable[[], None] | None = None,
 ) -> list[ChatMessage]:
-    """Run an interactive streaming chat loop against any LLMBackend."""
+    """Run an interactive streaming chat loop with history and optional web search."""
     reader = read_input or _default_input
     writer = write_output or _default_output
+    cfg = config or AssistantConfig()
+    fetcher = page_fetcher or _default_page_fetcher
 
-    history: list[ChatMessage] = []
-    if system_prompt:
-        history.append(ChatMessage(role="system", content=system_prompt))
+    active_llm_cfg = cfg.plugins.llm.get_backend_configs().get(cfg.plugins.llm.active)
+    num_ctx = active_llm_cfg.num_ctx if active_llm_cfg is not None else 4096
+
+    conversation = ConversationManager(num_ctx=num_ctx, system_prompt=system_prompt)
+    search_cache = cache or SearchCache(ttl_seconds=float(cfg.search.cache_ttl))
 
     writer("Type 'exit' or 'quit' to end the session.", True)
 
@@ -64,20 +112,97 @@ async def run_chat_loop(
             if stripped.lower() in {"exit", "quit", "/exit", "/quit"}:
                 break
 
-            history.append(ChatMessage(role="user", content=stripped))
-            writer("Assistant: ", False)
+            if on_activity is not None:
+                on_activity()
 
-            chunks: list[str] = []
-            async for chunk in backend.chat(history, stream=True):
-                chunks.append(chunk)
-                writer(chunk, False)
-            writer("", True)
+            route = await route_message(
+                stripped,
+                keywords=cfg.router.keywords,
+                backend=backend,
+            )
 
-            history.append(ChatMessage(role="assistant", content="".join(chunks)))
+            if route == "SEARCH" and search_provider is not None:
+                search_query = await rewrite_query(
+                    stripped,
+                    conversation.recent_messages(4),
+                    backend,
+                )
+                writer(f"(searching: {search_query})", True)
+
+                try:
+                    cached = search_cache.get(search_query, cfg.search.max_results)
+                    if cached is not None:
+                        results = cached
+                    else:
+                        results = await search_provider.search(
+                            search_query,
+                            n=cfg.search.max_results,
+                        )
+                        if results:
+                            search_cache.set(search_query, cfg.search.max_results, results)
+                except (SearchError, Exception):
+                    writer(
+                        "Assistant: Sorry, I couldn't complete the web search right now "
+                        "(check your internet connection or try again).",
+                        True,
+                    )
+                    continue
+
+                if not results:
+                    writer(
+                        f"Assistant: I searched for '{search_query}' but found no results.",
+                        True,
+                    )
+                    continue
+
+                pages = await fetcher(
+                    results,
+                    timeout=cfg.search.timeout,
+                    max_bytes=cfg.search.max_page_bytes,
+                    max_chars=cfg.search.page_chars,
+                )
+                grounded_messages = build_grounded_messages(
+                    stripped,
+                    pages,
+                    conversation.get_messages(),
+                )
+
+                try:
+                    reply = await _stream_reply(backend, grounded_messages, writer)
+                except Exception:
+                    writer("", True)
+                    writer(
+                        "Assistant: Sorry, the local LLM failed to generate a response.",
+                        True,
+                    )
+                    continue
+
+                footer = format_sources_footer(pages)
+                if footer:
+                    writer(footer, True)
+
+                # Store only plain question & answer, never the search dump.
+                conversation.add_user_message(stripped)
+                conversation.add_assistant_message(reply)
+            else:
+                conversation.add_user_message(stripped)
+                try:
+                    reply = await _stream_reply(backend, conversation.get_messages(), writer)
+                except Exception:
+                    writer("", True)
+                    writer(
+                        "Assistant: Sorry, the local LLM failed to respond. Is Ollama running?",
+                        True,
+                    )
+                    continue
+                conversation.add_assistant_message(reply)
+
+            if on_activity is not None:
+                on_activity()
     finally:
         await backend.unload()
 
-    return history
+    return conversation.get_messages()
 
 
 async def _run_chat_session(config_path: Optional[Path]) -> None:
@@ -85,7 +210,14 @@ async def _run_chat_session(config_path: Optional[Path]) -> None:
     await lifecycle.startup()
     try:
         backend = lifecycle.get_active_llm()
-        await run_chat_loop(backend)
+        search_provider = lifecycle.get_active_search()
+        lifecycle.touch_activity()
+        await run_chat_loop(
+            backend,
+            search_provider=search_provider,
+            config=lifecycle.config,
+            on_activity=lifecycle.touch_activity,
+        )
     finally:
         await lifecycle.shutdown()
 
@@ -104,7 +236,7 @@ def chat_command(
         help="Optional override TOML configuration file.",
     ),
 ) -> None:
-    """Start an interactive streaming chat session with the configured LLM backend."""
+    """Start an interactive streaming chat session with history and web search."""
     asyncio.run(_run_chat_session(config))
 
 

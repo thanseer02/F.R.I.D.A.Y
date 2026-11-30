@@ -26,6 +26,10 @@ class LLMBackend(ABC):
         self,
         messages: Sequence[ChatMessage],
         stream: bool = True,
+        *,
+        temperature: float | None = None,
+        num_predict: int | None = None,
+        num_ctx: int | None = None,
     ) -> AsyncIterator[str]:
         """Generate assistant text chunks for the given conversation history."""
         ...

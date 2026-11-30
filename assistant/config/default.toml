@@ -12,9 +12,35 @@ model = "llama3.2:3b"
 host = "http://localhost:11434"
 keep_alive = "2m"
 temperature = 0.7
+num_ctx = 4096
 
-[plugins.search]
-active = ""
+[search]
+provider = "ddg"
+max_results = 3
+page_chars = 1500
+timeout = 8.0
+max_page_bytes = 1048576
+cache_ttl = 600
 
-[plugins.tools]
-enabled = []
+[search.providers.ddg]
+factory = "assistant.plugins.search.ddg_provider:create_ddg_provider"
+max_results = 3
+
+[router]
+keywords = [
+  "latest",
+  "news",
+  "today",
+  "price",
+  "weather",
+  "score",
+  "who is",
+  "current",
+  "currently",
+  "recent",
+  "2025",
+  "2026",
+  "release date",
+  "stock",
+  "exchange rate"
+]

@@ -17,11 +17,13 @@ class OllamaBackend(LLMBackend):
         host: str = "http://localhost:11434",
         keep_alive: str | int = "2m",
         temperature: float = 0.7,
+        num_ctx: int = 4096,
     ) -> None:
         self._model = model
         self._host = host
         self._keep_alive = keep_alive
         self._temperature = temperature
+        self._num_ctx = num_ctx
         self._client: Any | None = None
 
     def _get_client(self) -> Any:
@@ -36,11 +38,20 @@ class OllamaBackend(LLMBackend):
         self,
         messages: Sequence[ChatMessage],
         stream: bool = True,
+        *,
+        temperature: float | None = None,
+        num_predict: int | None = None,
+        num_ctx: int | None = None,
     ) -> AsyncIterator[str]:
         """Stream or return chat completions from Ollama with configured keep_alive."""
         client = self._get_client()
         payload = [{"role": msg.role, "content": msg.content} for msg in messages]
-        options = {"temperature": self._temperature}
+        options: dict[str, Any] = {
+            "temperature": self._temperature if temperature is None else temperature,
+            "num_ctx": self._num_ctx if num_ctx is None else num_ctx,
+        }
+        if num_predict is not None:
+            options["num_predict"] = num_predict
 
         if stream:
             response_stream = await client.chat(

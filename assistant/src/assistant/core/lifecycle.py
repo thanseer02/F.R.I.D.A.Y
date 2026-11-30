@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 
-from assistant.core.config import AssistantConfig, load_config
+from assistant.core.config import AssistantConfig, load_config, parse_keep_alive_seconds
 from assistant.core.events import Event, EventBus
 from assistant.core.logger import create_logger
 from assistant.core.registry import PluginRegistry
 from assistant.interfaces.llm import LLMBackend
+from assistant.interfaces.search import SearchProvider
 from assistant.platform.paths import AppPaths, get_app_paths
 
 
@@ -36,6 +38,8 @@ class AppLifecycle:
         self.registry = registry or PluginRegistry()
         self.events = events or EventBus()
         self._started = False
+        self._idle_handle: asyncio.TimerHandle | None = None
+        self._idle_task: asyncio.Task[None] | None = None
 
     @classmethod
     def from_config_files(
@@ -52,6 +56,10 @@ class AppLifecycle:
         for name, entry in self.config.plugins.llm.get_backend_configs().items():
             kwargs = entry.model_dump(exclude={"factory"})
             self.registry.register_plugin("llm", name, entry.factory, kwargs=kwargs)
+
+        for name, entry in self.config.search.providers.items():
+            kwargs = entry.model_dump(exclude={"factory"})
+            self.registry.register_plugin("search", name, entry.factory, kwargs=kwargs)
 
     async def startup(self) -> None:
         """Register configured plugins and emit startup event."""
@@ -72,8 +80,62 @@ class AppLifecycle:
             )
         return backend
 
+    def get_active_search(self) -> SearchProvider | None:
+        """Lazily resolve the configured active search provider if enabled."""
+        active_name = self.config.search.provider.strip()
+        if not active_name:
+            return None
+        provider = self.registry.get_plugin("search", active_name)
+        if not isinstance(provider, SearchProvider):
+            raise TypeError(
+                f"Registered plugin 'search:{active_name}' does not implement SearchProvider."
+            )
+        return provider
+
+    def get_idle_timeout_seconds(self) -> float | None:
+        """Return configured keep_alive idle timeout in seconds for active LLM."""
+        active_name = self.config.plugins.llm.active
+        entry = self.config.plugins.llm.get_backend_configs().get(active_name)
+        if entry is None:
+            return None
+        return parse_keep_alive_seconds(entry.keep_alive)
+
+    def touch_activity(self) -> None:
+        """Reset the event-driven idle-unload timer without polling."""
+        if self._idle_handle is not None:
+            self._idle_handle.cancel()
+            self._idle_handle = None
+
+        timeout = self.get_idle_timeout_seconds()
+        if timeout is None:
+            return
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        def _trigger_unload() -> None:
+            self._idle_handle = None
+            self._idle_task = loop.create_task(self._unload_loaded_llms())
+
+        self._idle_handle = loop.call_later(timeout, _trigger_unload)
+
+    async def _unload_loaded_llms(self) -> None:
+        for backend in self.registry.get_loaded_plugins("llm"):
+            if isinstance(backend, LLMBackend):
+                await backend.unload()
+        await self.events.publish(Event(name="llm.idle_unloaded"))
+
     async def shutdown(self) -> None:
-        """Unload any instantiated LLM backends and emit shutdown event."""
+        """Cancel idle timers, unload LLM backends, and emit shutdown event."""
+        if self._idle_handle is not None:
+            self._idle_handle.cancel()
+            self._idle_handle = None
+        if self._idle_task is not None and not self._idle_task.done():
+            await self._idle_task
+            self._idle_task = None
+
         for backend in self.registry.get_loaded_plugins("llm"):
             if isinstance(backend, LLMBackend):
                 await backend.unload()

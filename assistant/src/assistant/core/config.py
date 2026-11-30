@@ -40,6 +40,7 @@ class LLMBackendEntry(BaseModel):
     host: str = "http://localhost:11434"
     keep_alive: str | int = "2m"
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    num_ctx: int = Field(default=4096, ge=256)
 
 
 class LLMPluginsSection(BaseModel):
@@ -81,11 +82,69 @@ class PluginsSection(BaseModel):
     tools: ToolsPluginsSection = Field(default_factory=ToolsPluginsSection)
 
 
+class SearchProviderEntry(BaseModel):
+    """Configuration for a search provider plugin."""
+
+    model_config = ConfigDict(extra="allow")
+
+    factory: str
+    max_results: int = Field(default=3, ge=1, le=10)
+
+
+class SearchSection(BaseModel):
+    """Web search, reader, and cache settings."""
+
+    provider: str = "ddg"
+    max_results: int = Field(default=3, ge=1, le=10)
+    page_chars: int = Field(default=1500, ge=100)
+    timeout: float = Field(default=8.0, gt=0.0)
+    max_page_bytes: int = Field(default=1_048_576, ge=1024)
+    cache_ttl: int = Field(default=600, ge=0)
+    providers: dict[str, SearchProviderEntry] = Field(default_factory=dict)
+
+
+class RouterSection(BaseModel):
+    """Rule-based and LLM-fallback router settings."""
+
+    keywords: list[str] = Field(
+        default_factory=lambda: [
+            "latest",
+            "news",
+            "today",
+            "price",
+            "weather",
+            "score",
+            "who is",
+            "current",
+        ]
+    )
+
+
 class AssistantConfig(BaseModel):
     """Validated root configuration model."""
 
     app: AppSection = Field(default_factory=AppSection)
     plugins: PluginsSection = Field(default_factory=PluginsSection)
+    search: SearchSection = Field(default_factory=SearchSection)
+    router: RouterSection = Field(default_factory=RouterSection)
+
+
+def parse_keep_alive_seconds(keep_alive: str | int) -> float | None:
+    """Convert Ollama keep_alive (e.g., '2m', '30s', '1h', 120) to seconds."""
+    if isinstance(keep_alive, int):
+        return float(keep_alive) if keep_alive > 0 else None
+    raw = str(keep_alive).strip().lower()
+    if not raw or raw in {"0", "0s"}:
+        return None
+    if raw == "-1":
+        return None
+    multipliers = {"s": 1.0, "m": 60.0, "h": 3600.0}
+    unit = raw[-1]
+    if unit in multipliers and raw[:-1].replace(".", "", 1).isdigit():
+        return float(raw[:-1]) * multipliers[unit]
+    if raw.replace(".", "", 1).isdigit():
+        return float(raw)
+    return None
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-"""Unit tests for the streaming chat loop using a FakeBackend."""
+"""Unit and integration tests for the streaming chat loop with FakeBackend & FakeSearchProvider."""
 
 from __future__ import annotations
 
@@ -11,11 +11,12 @@ from assistant.core.config import AssistantConfig
 from assistant.core.events import Event, EventBus
 from assistant.core.lifecycle import AppLifecycle
 from assistant.interfaces.llm import ChatMessage, LLMBackend
+from assistant.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
 from assistant.platform.paths import AppPaths
 
 
 class FakeBackend(LLMBackend):
-    """In-memory deterministic LLMBackend for testing the chat loop."""
+    """In-memory deterministic LLMBackend for testing chat, rewriting, and grounding."""
 
     def __init__(self, reply_chunks: tuple[str, ...] = ("Hello ", "from ", "fake!")) -> None:
         self._reply_chunks = reply_chunks
@@ -26,13 +27,41 @@ class FakeBackend(LLMBackend):
         self,
         messages: Sequence[ChatMessage],
         stream: bool = True,
+        *,
+        temperature: float | None = None,
+        num_predict: int | None = None,
+        num_ctx: int | None = None,
     ) -> AsyncIterator[str]:
         self.calls.append((list(messages), stream))
+        if not stream:
+            # Query rewriter or router fallback call
+            yield "latest Python 3.13 release features"
+            return
         for chunk in self._reply_chunks:
             yield chunk
 
     async def unload(self) -> None:
         self.unloaded = True
+
+
+class FakeSearchProvider(SearchProvider):
+    """Deterministic SearchProvider stub."""
+
+    def __init__(
+        self,
+        results: list[SearchResult] | None = None,
+        *,
+        fail: bool = False,
+    ) -> None:
+        self._results = results if results is not None else []
+        self._fail = fail
+        self.queries: list[tuple[str, int]] = []
+
+    async def search(self, query: str, n: int = 3) -> list[SearchResult]:
+        self.queries.append((query, n))
+        if self._fail:
+            raise SearchError("Simulated offline search failure")
+        return self._results[:n]
 
 
 @pytest.mark.asyncio
@@ -62,6 +91,88 @@ async def test_chat_loop_streams_and_unloads_with_fake_backend() -> None:
         ChatMessage(role="assistant", content="Hi there!"),
     ]
     assert "Hi there!\n" in "".join(outputs)
+    assert backend.unloaded is True
+
+
+@pytest.mark.asyncio
+async def test_chat_loop_integration_with_search_grounding_and_clean_history() -> None:
+    backend = FakeBackend(("Python 3.13 ", "added free-threading [1]."))
+    search = FakeSearchProvider(
+        [
+            SearchResult(
+                title="Python 3.13 Docs",
+                url="https://docs.python.org/3.13/",
+                snippet="Free-threaded CPython.",
+            )
+        ]
+    )
+    prompts = iter(["hi", "what is the latest Python release?", "exit"])
+    outputs: list[str] = []
+
+    async def fake_input(_prompt: str) -> str:
+        return next(prompts)
+
+    def fake_output(text: str, newline: bool = False) -> None:
+        outputs.append(text + ("\n" if newline else ""))
+
+    async def fake_fetcher(results: Sequence[SearchResult], **_kwargs: object) -> list[PageContent]:
+        return [
+            PageContent(
+                title=r.title,
+                url=r.url,
+                text="Extracted page text: free-threaded mode [PEP 703].",
+            )
+            for r in results
+        ]
+
+    history = await run_chat_loop(
+        backend,
+        read_input=fake_input,
+        write_output=fake_output,
+        search_provider=search,
+        config=AssistantConfig(),
+        page_fetcher=fake_fetcher,
+    )
+
+    rendered = "".join(outputs)
+    assert "(searching: latest Python 3.13 release features)" in rendered
+    assert "Sources:\n[1] Python 3.13 Docs - https://docs.python.org/3.13/" in rendered
+
+    # History contains ONLY plain user questions and assistant answers (never search dump).
+    assert history == [
+        ChatMessage(role="user", content="hi"),
+        ChatMessage(role="assistant", content="Python 3.13 added free-threading [1]."),
+        ChatMessage(role="user", content="what is the latest Python release?"),
+        ChatMessage(role="assistant", content="Python 3.13 added free-threading [1]."),
+    ]
+    assert all("Extracted page text" not in m.content for m in history)
+    assert backend.unloaded is True
+
+
+@pytest.mark.asyncio
+async def test_chat_loop_handles_search_failure_gracefully() -> None:
+    backend = FakeBackend(("Unused",))
+    failing_search = FakeSearchProvider(fail=True)
+    prompts = iter(["latest news today", "exit"])
+    outputs: list[str] = []
+
+    async def fake_input(_prompt: str) -> str:
+        return next(prompts)
+
+    def fake_output(text: str, newline: bool = False) -> None:
+        outputs.append(text + ("\n" if newline else ""))
+
+    history = await run_chat_loop(
+        backend,
+        read_input=fake_input,
+        write_output=fake_output,
+        search_provider=failing_search,
+        config=AssistantConfig(),
+    )
+
+    rendered = "".join(outputs)
+    assert "couldn't complete the web search right now" in rendered
+    assert history == []
     assert backend.unloaded is True
 
 

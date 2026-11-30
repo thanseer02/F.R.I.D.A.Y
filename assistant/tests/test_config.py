@@ -46,3 +46,18 @@ def test_invalid_config_raises_pydantic_validation_error(tmp_path: Path) -> None
 
     with pytest.raises(ValidationError):
         load_config(default_path=DEFAULT_CONFIG_PATH, user_config_path=bad_cfg)
+
+
+def test_search_and_router_config_defaults_and_override(tmp_path: Path) -> None:
+    user_cfg = tmp_path / "config.toml"
+    user_cfg.write_text('[search]\ncache_ttl = 120\n', encoding="utf-8")
+
+    cfg = load_config(default_path=DEFAULT_CONFIG_PATH, user_config_path=user_cfg)
+
+    assert cfg.search.provider == "ddg"
+    assert cfg.search.max_results == 3
+    assert cfg.search.page_chars == 1500
+    assert cfg.search.timeout == 8.0
+    assert cfg.search.cache_ttl == 120
+    assert "ddg" in cfg.search.providers
+    assert "latest" in cfg.router.keywords
