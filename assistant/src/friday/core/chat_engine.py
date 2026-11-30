@@ -1,0 +1,271 @@
+"""Reusable single-turn chat engine yielding structured events (no UI/CLI coupling)."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+import logging
+import time
+from typing import Any, Literal
+
+from friday.core.cache import SearchCache
+from friday.core.config import AssistantConfig, build_system_prompt
+from friday.core.conversation import ConversationManager
+from friday.core.grounding import build_grounded_messages
+from friday.core.query_rewriter import rewrite_query
+from friday.core.router import route_message
+from friday.interfaces.llm import ChatMessage, LLMBackend
+from friday.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
+
+ChatEventType = Literal["status", "token", "sources", "done", "error"]
+PageFetcher = Callable[..., Awaitable[list[PageContent]]]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatEvent:
+    """Single streamed event produced during a chat turn."""
+
+    type: ChatEventType
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+async def _default_page_fetcher(
+    results: Sequence[SearchResult],
+    *,
+    timeout: float,
+    max_bytes: int,
+    max_chars: int,
+) -> list[PageContent]:
+    from friday.plugins.search.reader import fetch_all_pages
+
+    return await fetch_all_pages(
+        results,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        max_chars=max_chars,
+    )
+
+
+class ChatEngine:
+    """Orchestrates routing, search, grounding, history, and streaming per turn."""
+
+    def __init__(
+        self,
+        backend: LLMBackend,
+        *,
+        search_provider: SearchProvider | None = None,
+        config: AssistantConfig | None = None,
+        cache: SearchCache | None = None,
+        page_fetcher: PageFetcher | None = None,
+        system_prompt: str | None = None,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self.backend = backend
+        self.search_provider = search_provider
+        self.config = config or AssistantConfig()
+        self.fetcher = page_fetcher or _default_page_fetcher
+        self.logger = logger or logging.getLogger("friday")
+
+        self.persona_name = self.config.persona.name
+        self._system_prompt = (
+            system_prompt
+            if system_prompt is not None
+            else build_system_prompt(self.persona_name)
+        )
+
+        active_llm_cfg = self.config.plugins.llm.get_backend_configs().get(
+            self.config.plugins.llm.active
+        )
+        self._num_ctx = (
+            active_llm_cfg.num_ctx if active_llm_cfg is not None else self.config.llm.num_ctx
+        )
+        self.ollama_host = (
+            active_llm_cfg.host if active_llm_cfg is not None else "http://localhost:11434"
+        )
+        self.model_name = (
+            active_llm_cfg.model if active_llm_cfg is not None else "llama3.2:3b"
+        )
+
+        self.cache = cache or SearchCache(ttl_seconds=float(self.config.search.cache_ttl))
+        self.conversation = self._make_conversation()
+
+    def _make_conversation(self) -> ConversationManager:
+        return ConversationManager(
+            num_ctx=self._num_ctx,
+            system_prompt=self._system_prompt,
+        )
+
+    def clear(self) -> None:
+        """Reset conversation history while preserving configuration and cache."""
+        self.conversation = self._make_conversation()
+
+    def get_history(self) -> list[ChatMessage]:
+        """Return current conversation messages."""
+        return self.conversation.get_messages()
+
+    async def _stream_answer(
+        self,
+        prompt_messages: Sequence[ChatMessage],
+        user_text: str,
+        *,
+        sources: Sequence[PageContent] = (),
+    ) -> AsyncIterator[ChatEvent]:
+        started = time.perf_counter()
+        chunks: list[str] = []
+        try:
+            async for chunk in self.backend.chat(prompt_messages, stream=True):
+                chunks.append(chunk)
+                yield ChatEvent(type="token", data={"text": chunk})
+        except Exception as exc:
+            self.logger.error("LLM generation failed (%s): %s", type(exc).__name__, exc)
+            yield ChatEvent(
+                type="error",
+                data={
+                    "message": "Sorry, the local LLM failed to respond. Is Ollama running?",
+                    "detail": f"{type(exc).__name__}: {exc}",
+                },
+            )
+            return
+
+        reply = "".join(chunks)
+        elapsed = time.perf_counter() - started
+        est_tokens = max(1, round(len(reply) / 4)) if reply else 0
+        tok_per_sec = est_tokens / max(elapsed, 1e-6)
+
+        # Commit only plain user question + assistant answer (never search dumps).
+        self.conversation.add_user_message(user_text)
+        self.conversation.add_assistant_message(reply)
+
+        if sources:
+            yield ChatEvent(
+                type="sources",
+                data={
+                    "items": [{"title": s.title, "url": s.url} for s in sources],
+                },
+            )
+
+        yield ChatEvent(
+            type="done",
+            data={
+                "reply": reply,
+                "elapsed": elapsed,
+                "tokens_per_sec": tok_per_sec,
+            },
+        )
+
+    async def _stream_fallback_answer(
+        self,
+        user_text: str,
+        *,
+        reason: str,
+        error_detail: str | None = None,
+    ) -> AsyncIterator[ChatEvent]:
+        yield ChatEvent(
+            type="status",
+            data={
+                "phase": "fallback",
+                "reason": reason,
+                "message": f"{reason} Answering from my own knowledge (may be out of date).",
+                "error": error_detail,
+            },
+        )
+        history = self.conversation.get_messages()
+        fallback_messages = list(history)
+        if fallback_messages and fallback_messages[0].role == "system":
+            fallback_messages[0] = ChatMessage(
+                role="system",
+                content=(
+                    f"{fallback_messages[0].content} "
+                    "Live web search failed; answer from your own knowledge and briefly note "
+                    "that your answer may be out of date if the topic is time-sensitive."
+                ),
+            )
+        fallback_messages.append(ChatMessage(role="user", content=user_text))
+
+        async for event in self._stream_answer(fallback_messages, user_text):
+            yield event
+
+    async def send_message(self, user_text: str) -> AsyncIterator[ChatEvent]:
+        """Process one user turn and yield status, token, sources, done, or error events."""
+        stripped = user_text.strip()
+        if not stripped:
+            yield ChatEvent(type="done", data={"reply": "", "elapsed": 0.0, "tokens_per_sec": 0.0})
+            return
+
+        if self.search_provider is None:
+            route = "CHAT"
+        else:
+            route = await route_message(
+                stripped,
+                keywords=self.config.router.keywords,
+                backend=self.backend,
+                use_llm_fallback=self.config.router.use_llm_fallback,
+            )
+
+        if route == "SEARCH" and self.search_provider is not None:
+            search_query = await rewrite_query(
+                stripped,
+                self.conversation.recent_messages(4),
+                self.backend,
+            )
+            yield ChatEvent(
+                type="status",
+                data={
+                    "phase": "searching",
+                    "query": search_query,
+                    "message": f"Searching the web: {search_query}",
+                },
+            )
+
+            try:
+                cached = self.cache.get(search_query, self.config.search.max_results)
+                if cached is not None:
+                    results = cached
+                else:
+                    results = await self.search_provider.search(
+                        search_query,
+                        n=self.config.search.max_results,
+                    )
+                    if results:
+                        self.cache.set(search_query, self.config.search.max_results, results)
+            except (SearchError, Exception) as exc:
+                self.logger.error("Web search failed (%s): %s", type(exc).__name__, exc)
+                async for event in self._stream_fallback_answer(
+                    stripped,
+                    reason="Web search failed.",
+                    error_detail=f"{type(exc).__name__}: {exc}",
+                ):
+                    yield event
+                return
+
+            if not results:
+                async for event in self._stream_fallback_answer(
+                    stripped,
+                    reason=f"No web results found for '{search_query}'.",
+                ):
+                    yield event
+                return
+
+            pages = await self.fetcher(
+                results,
+                timeout=self.config.search.timeout,
+                max_bytes=self.config.search.max_page_bytes,
+                max_chars=self.config.search.page_chars,
+            )
+            grounded_messages = build_grounded_messages(
+                stripped,
+                pages,
+                self.conversation.get_messages(),
+            )
+            async for event in self._stream_answer(
+                grounded_messages,
+                stripped,
+                sources=pages,
+            ):
+                yield event
+            return
+
+        # Standard conversational CHAT turn
+        chat_messages = [*self.conversation.get_messages(), ChatMessage(role="user", content=stripped)]
+        async for event in self._stream_answer(chat_messages, stripped):
+            yield event

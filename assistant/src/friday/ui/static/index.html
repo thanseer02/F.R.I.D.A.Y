@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Friday</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="title" id="persona-title">Friday</span>
+        <div class="status-bar" id="status-bar" aria-live="polite">
+          <span class="dot offline" id="ollama-dot"></span>
+          <span id="status-text">Checking status...</span>
+          <span class="sep">|</span>
+          <span id="ram-text">RAM: --</span>
+          <button type="button" class="btn-ghost btn-xs" id="refresh-status-btn" title="Refresh status">Refresh</button>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn-secondary" id="new-chat-btn">New chat</button>
+      </div>
+    </header>
+
+    <div class="banner hidden" id="ollama-banner" role="alert">
+      <div>
+        <strong>Ollama is not running.</strong>
+        Start it locally with <code id="fix-cmd">ollama serve</code> (or open the Ollama app), then click Retry.
+      </div>
+      <button type="button" class="btn-secondary btn-xs" id="retry-status-btn">Retry</button>
+    </div>
+
+    <main class="messages" id="messages" aria-live="polite">
+      <div class="empty-state" id="empty-state">
+        <h2>Ask Friday anything</h2>
+        <p>Local chat via Ollama with grounded web search when needed.</p>
+      </div>
+    </main>
+
+    <footer class="composer-wrap">
+      <form class="composer" id="chat-form">
+        <textarea
+          id="prompt-input"
+          rows="1"
+          placeholder="Message Friday... (Enter to send, Shift+Enter for new line)"
+          autocomplete="off"
+        ></textarea>
+        <div class="composer-buttons">
+          <button type="button" class="btn-danger hidden" id="stop-btn">Stop</button>
+          <button type="submit" class="btn-primary" id="send-btn">Send</button>
+        </div>
+      </form>
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

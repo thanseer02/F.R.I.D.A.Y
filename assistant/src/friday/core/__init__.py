@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from friday.core.chat_engine import ChatEngine, ChatEvent
 from friday.core.config import AssistantConfig, build_system_prompt, load_config
 from friday.core.events import Event, EventBus
 from friday.core.lifecycle import AppLifecycle
@@ -11,6 +12,8 @@ from friday.core.registry import PluginRegistry
 __all__ = [
     "AppLifecycle",
     "AssistantConfig",
+    "ChatEngine",
+    "ChatEvent",
     "Event",
     "EventBus",
     "PluginRegistry",
