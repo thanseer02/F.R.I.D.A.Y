@@ -20,7 +20,7 @@ from friday.core.chat_engine import PageFetcher
 from friday.core.config import AssistantConfig
 from friday.core.lifecycle import AppLifecycle
 from friday.core.stats import ResourceStats, collect_stats
-from friday.interfaces.llm import LLMBackend
+from friday.interfaces.llm import ChatMessage, LLMBackend, Role
 from friday.interfaces.search import SearchProvider
 from friday.ui.session import SessionManager
 
@@ -28,11 +28,20 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 StatsCollector = Callable[[str], Any]
 
 
+class HistoryTurn(BaseModel):
+    """Client-supplied chat history turn (for IndexedDB restore or regenerate)."""
+
+    role: Role
+    content: str
+
+
 class ChatRequest(BaseModel):
     """Payload for POST /api/chat."""
 
     message: str = Field(min_length=1)
     session_id: str = Field(default="default", min_length=1, max_length=128)
+    web_search: bool = True
+    history: list[HistoryTurn] | None = None
 
 
 class SessionRequest(BaseModel):
@@ -147,10 +156,19 @@ def create_ui_app(
     async def post_chat(payload: ChatRequest) -> StreamingResponse:
         session = sessions.get_or_create(payload.session_id)
         sessions.touch_activity()
+        restored_history = (
+            [ChatMessage(role=t.role, content=t.content) for t in payload.history]
+            if payload.history is not None
+            else None
+        )
 
         async def event_stream() -> AsyncIterator[str]:
             try:
-                async for event in session.stream_turn(payload.message):
+                async for event in session.stream_turn(
+                    payload.message,
+                    web_search=payload.web_search,
+                    history=restored_history,
+                ):
                     yield _format_sse(event.type, event.data)
             finally:
                 sessions.touch_activity()

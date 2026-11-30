@@ -99,6 +99,15 @@ class ChatEngine:
         """Reset conversation history while preserving configuration and cache."""
         self.conversation = self._make_conversation()
 
+    def load_history(self, messages: Sequence[ChatMessage]) -> None:
+        """Replace in-memory history with client-provided turns (not persisted on server)."""
+        self.conversation = self._make_conversation()
+        for msg in messages:
+            if msg.role == "user":
+                self.conversation.add_user_message(msg.content)
+            elif msg.role == "assistant":
+                self.conversation.add_assistant_message(msg.content)
+
     def get_history(self) -> list[ChatMessage]:
         """Return current conversation messages."""
         return self.conversation.get_messages()
@@ -185,14 +194,19 @@ class ChatEngine:
         async for event in self._stream_answer(fallback_messages, user_text):
             yield event
 
-    async def send_message(self, user_text: str) -> AsyncIterator[ChatEvent]:
+    async def send_message(
+        self,
+        user_text: str,
+        *,
+        web_search: bool = True,
+    ) -> AsyncIterator[ChatEvent]:
         """Process one user turn and yield status, token, sources, done, or error events."""
         stripped = user_text.strip()
         if not stripped:
             yield ChatEvent(type="done", data={"reply": "", "elapsed": 0.0, "tokens_per_sec": 0.0})
             return
 
-        if self.search_provider is None:
+        if not web_search or self.search_provider is None:
             route = "CHAT"
         else:
             route = await route_message(

@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 import contextlib
 import logging
 
 from friday.core.cache import SearchCache
 from friday.core.chat_engine import ChatEngine, ChatEvent, PageFetcher
 from friday.core.config import AssistantConfig
-from friday.interfaces.llm import LLMBackend
+from friday.interfaces.llm import ChatMessage, LLMBackend
 from friday.interfaces.search import SearchProvider
 
 
@@ -39,14 +39,23 @@ class ChatSession:
         await self.stop()
         self.engine.clear()
 
-    async def stream_turn(self, message: str) -> AsyncIterator[ChatEvent]:
+    async def stream_turn(
+        self,
+        message: str,
+        *,
+        web_search: bool = True,
+        history: Sequence[ChatMessage] | None = None,
+    ) -> AsyncIterator[ChatEvent]:
         """Stream ChatEvents for one user message, supporting immediate cancellation."""
         if self._cancel_event is not None:
             await self.stop()
 
+        if history is not None:
+            self.engine.load_history(history)
+
         cancel_event = asyncio.Event()
         self._cancel_event = cancel_event
-        gen = self.engine.send_message(message)
+        gen = self.engine.send_message(message, web_search=web_search)
         cancel_wait = asyncio.create_task(cancel_event.wait())
 
         try:

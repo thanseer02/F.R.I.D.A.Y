@@ -147,3 +147,23 @@ def test_ui_chat_sse_stream_search_sources_new_and_stop() -> None:
         new_resp = client.post("/api/new", headers=headers, json={"session_id": "tab-1"})
         assert new_resp.status_code == 200
         assert new_resp.json() == {"cleared": True}
+
+        # web_search=False skips search even for time-sensitive queries, and accepts restored history
+        no_search_resp = client.post(
+            "/api/chat",
+            headers=headers,
+            json={
+                "message": "latest news today",
+                "session_id": "tab-restored",
+                "web_search": False,
+                "history": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "hello!"},
+                ],
+            },
+        )
+        assert no_search_resp.status_code == 200
+        no_search_events = _parse_sse(no_search_resp.text)
+        no_search_types = [t for t, _ in no_search_events]
+        assert "sources" not in no_search_types
+        assert no_search_types[-1] == "done"
