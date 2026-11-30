@@ -76,13 +76,19 @@ pip install -e .
 
 ## Run
 
-Start an interactive chat session:
+Start an interactive CLI chat session:
 
 ```bash
 friday chat
 ```
 
-Start chat with per-reply timing, tokens per second, RAM usage, and error details:
+Launch the native floating desktop character and chat panel (requires `pip install -e ".[desktop]"`):
+
+```bash
+friday desktop
+```
+
+Start CLI chat with per-reply timing, tokens per second, RAM usage, and error details:
 
 ```bash
 friday chat --debug
@@ -94,12 +100,16 @@ Check Friday and Ollama resource usage once:
 friday stats
 ```
 
-### In-Chat Commands
+### Desktop Controls
 
-- `/stats` — Print Friday process RAM, CPU, threads, and loaded Ollama model stats once.
-- `exit` or `quit` (also `/exit`, `/quit`, or `Ctrl+D`) — Unload the model and exit.
+- **Left-click character:** Open or close the compact `360x480` chat panel.
+- **Drag character:** Move anywhere on screen (position is remembered per monitor).
+- **Double-click character:** Start a new chat.
+- **Right-click character:** Open menu (`New chat`, `Search on/off`, `Always on top`, `Hide`, `Quit`).
+- **Tray / menu-bar icon:** `Show / Hide`, `New chat`, `Quit`.
+- **Keyboard in panel:** `Enter` to send, `Shift+Enter` for a new line, `Esc` to close.
 
-*(Note: `assistant chat` still works as a temporary deprecated alias and prints a warning.)*
+*(Note: `assistant chat` and `friday ui` are deprecated aliases.)*
 
 ---
 
@@ -145,6 +155,14 @@ cache_ttl = 600
 
 [router]
 use_llm_fallback = false
+
+[desktop]
+character_size = 96
+always_on_top = true
+start_position = "bottom-right"
+sleep_after_seconds = 120
+reduce_motion = "auto"
+theme = "system"
 ```
 
 - `model` — Ollama model tag (default `llama3.2:3b`, suited for 8 GB RAM).
@@ -161,7 +179,8 @@ use_llm_fallback = false
 
 | Component | Idle RAM | Active RAM | Idle CPU | Active CPU |
 | :--- | :--- | :--- | :--- | :--- |
-| Friday (`python`) | ~35–50 MB | ~50–120 MB | ~0% | Low (network/parsing) |
+| Friday CLI (`python`) | ~35–50 MB | ~50–120 MB | ~0% | Low (network/parsing) |
+| Friday Desktop (`PySide6`, target) | ~80–130 MB (< 150 MB) | ~100–145 MB (< 150 MB) | < 1% (no idle timers) | Low (<= 30 FPS active only) |
 | Ollama (`llama3.2:3b` Q4) | 0 MB (after `keep_alive`) | ~2.0–2.5 GB | ~0% | High during token generation |
 
 ### How to Measure
@@ -209,8 +228,8 @@ Install dev dependencies and run `pytest`:
 ```bash
 cd assistant
 source .venv/bin/activate
-pip install -e ".[dev]"
-pytest
+pip install -e ".[desktop,dev]"
+QT_QPA_PLATFORM=offscreen pytest
 ```
 
 ### Windows (PowerShell)
@@ -218,7 +237,8 @@ pytest
 ```powershell
 cd assistant
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+pip install -e ".[desktop,dev]"
+$env:QT_QPA_PLATFORM="offscreen"
 pytest
 ```
 
@@ -260,8 +280,9 @@ pytest
 assistant/
 ├── config/                   # Default TOML configuration shipped with Friday
 ├── src/friday/               # Main Python package source code
-│   ├── cli/                  # Typer CLI commands (`friday chat`, `friday stats`)
+│   ├── cli/                  # Typer CLI commands (`friday chat`, `friday stats`, `friday desktop`)
 │   ├── core/                 # Config, logging, registry, router, cache, stats, lifecycle
+│   ├── desktop/              # Native PySide6 floating character, panel, bubble, tray, animator
 │   ├── interfaces/           # Abstract plugin interfaces (LLM, Search, Tool)
 │   ├── platform/             # OS-specific paths, migration, and process helpers
 │   └── plugins/              # Concrete LLM and search plugin implementations

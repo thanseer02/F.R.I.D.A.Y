@@ -1,0 +1,284 @@
+"""Desktop application assembly, single-instance lock, and clean lifecycle shutdown."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QLockFile, QTimer
+from PySide6.QtWidgets import QApplication
+
+from friday.core.config import AssistantConfig
+from friday.core.lifecycle import AppLifecycle
+from friday.desktop.animator import CharacterAnimator, CharacterState
+from friday.desktop.bubble import SpeechBubble
+from friday.desktop.character import CharacterWidget
+from friday.desktop.chat_panel import ChatPanel
+from friday.desktop.theme import resolve_theme
+from friday.desktop.tray import TrayManager
+from friday.desktop.worker import ChatWorker
+from friday.interfaces.llm import LLMBackend
+from friday.interfaces.search import SearchProvider
+from friday.platform.desktop import configure_os_app_behavior, is_os_reduce_motion_enabled
+
+
+class DesktopController:
+    """Wires CharacterWidget, ChatPanel, SpeechBubble, TrayManager, and ChatWorker."""
+
+    def __init__(
+        self,
+        *,
+        qt_app: QApplication,
+        backend: LLMBackend,
+        search_provider: SearchProvider | None = None,
+        config: AssistantConfig | None = None,
+        position_file: Path | None = None,
+    ) -> None:
+        self.qt_app = qt_app
+        self.config = config or AssistantConfig()
+        self.palette = resolve_theme(self.config.desktop.theme, qt_app)
+
+        rm_cfg = self.config.desktop.reduce_motion
+        reduce_motion = (
+            is_os_reduce_motion_enabled()
+            if isinstance(rm_cfg, str) and rm_cfg.lower() == "auto"
+            else bool(rm_cfg)
+        )
+
+        self.animator = CharacterAnimator(
+            sleep_after_seconds=float(self.config.desktop.sleep_after_seconds),
+            reduce_motion=reduce_motion,
+        )
+        self.worker = ChatWorker(
+            backend,
+            search_provider=search_provider,
+            config=self.config,
+        )
+        self.character = CharacterWidget(
+            animator=self.animator,
+            palette=self.palette,
+            character_size=self.config.desktop.character_size,
+            always_on_top=self.config.desktop.always_on_top,
+            web_search_enabled=True,
+            position_file=position_file,
+            start_position=self.config.desktop.start_position,
+        )
+        self.panel = ChatPanel(
+            self.palette,
+            persona_name=self.config.persona.name,
+            always_on_top=self.config.desktop.always_on_top,
+        )
+        self.bubble = SpeechBubble(
+            self.palette,
+            always_on_top=self.config.desktop.always_on_top,
+        )
+        self.tray = TrayManager(self.palette)
+
+        self._typing_idle_timer = QTimer()
+        self._typing_idle_timer.setSingleShot(True)
+        self._typing_idle_timer.setInterval(1200)
+        self._typing_idle_timer.timeout.connect(self._on_typing_paused)
+
+        self._wire_signals()
+
+    def _wire_signals(self) -> None:
+        # Character interactions
+        self.character.clicked.connect(self.toggle_panel)
+        self.character.double_clicked.connect(self.new_chat)
+        self.character.new_chat_requested.connect(self.new_chat)
+        self.character.search_toggled.connect(self.worker.set_web_search_enabled)
+        self.character.always_on_top_toggled.connect(self._on_always_on_top_changed)
+        self.character.hide_requested.connect(self.hide_all)
+        self.character.quit_requested.connect(self.quit)
+        self.character.position_changed.connect(self._reanchor_popups)
+
+        # Panel interactions
+        self.panel.message_submitted.connect(self._on_message_submitted)
+        self.panel.stop_requested.connect(self.worker.stop_generation)
+        self.panel.new_chat_requested.connect(self.new_chat)
+        self.panel.typing_activity.connect(self._on_typing_activity)
+
+        # Worker signals
+        self.worker.status_changed.connect(self._on_worker_status)
+        self.worker.token_received.connect(self._on_worker_token)
+        self.worker.sources_received.connect(self._on_worker_sources)
+        self.worker.turn_finished.connect(self._on_worker_finished)
+        self.worker.error_occurred.connect(self._on_worker_error)
+        self.worker.status_snapshot.connect(self._on_status_snapshot)
+
+        # Tray
+        self.tray.toggle_requested.connect(self.toggle_visibility)
+        self.tray.new_chat_requested.connect(self.new_chat)
+        self.tray.quit_requested.connect(self.quit)
+
+    def start(self) -> None:
+        """Start worker thread, show character & tray, and run initial status check."""
+        self.worker.start()
+        self.character.show()
+        self.tray.show()
+        self.worker.check_status()
+
+    def toggle_panel(self) -> None:
+        """Open or close the anchored chat panel."""
+        if self.panel.isVisible():
+            self.panel.hide()
+        else:
+            self.bubble.hide()
+            self.panel.anchor_near(self.character.frameGeometry())
+            self.panel.show()
+            self.panel.raise_()
+            self.worker.check_status()
+
+    def toggle_visibility(self) -> None:
+        """Show or hide the character and panel from the system tray."""
+        if self.character.isVisible():
+            self.hide_all()
+        else:
+            self.character.show()
+            self.character.raise_()
+
+    def hide_all(self) -> None:
+        """Hide character, panel, and bubble (pauses all animations)."""
+        self.panel.hide()
+        self.bubble.hide()
+        self.character.hide()
+
+    def new_chat(self) -> None:
+        """Clear conversation history and open/refresh panel."""
+        self.worker.new_chat()
+        self.panel.clear_chat()
+        self.character.set_state(CharacterState.IDLE)
+
+    def _on_always_on_top_changed(self, on_top: bool) -> None:
+        self.panel.set_always_on_top(on_top)
+        self.bubble.set_always_on_top(on_top)
+
+    def _reanchor_popups(self) -> None:
+        if self.panel.isVisible():
+            self.panel.anchor_near(self.character.frameGeometry())
+
+    def _on_typing_activity(self) -> None:
+        if self.animator.state in {CharacterState.IDLE, CharacterState.HOVER, CharacterState.SLEEPING}:
+            self.character.set_state(CharacterState.LISTENING)
+        self._typing_idle_timer.start()
+
+    def _on_typing_paused(self) -> None:
+        if self.animator.state == CharacterState.LISTENING:
+            self.character.set_state(CharacterState.IDLE)
+
+    def _on_message_submitted(self, text: str) -> None:
+        self._typing_idle_timer.stop()
+        self.bubble.hide()
+        self.character.set_state(CharacterState.THINKING)
+        self.worker.send_message(text)
+
+    def _on_worker_status(self, data: dict[str, Any]) -> None:
+        phase = data.get("phase")
+        msg = str(data.get("message") or "")
+        if phase == "searching":
+            self.character.set_state(CharacterState.SEARCHING)
+            pill = f"Searching the web for: {data.get('query', '')}"
+            self.panel.set_search_status(pill)
+            if not self.panel.isVisible():
+                self.bubble.show_message(pill, self.character.frameGeometry(), duration_ms=4000)
+        elif phase == "fallback":
+            self.panel.set_search_status(msg)
+
+    def _on_worker_token(self, token: str) -> None:
+        self.character.notify_token()
+        self.panel.append_token(token)
+
+    def _on_worker_sources(self, sources: list[dict[str, str]]) -> None:
+        self.panel.set_sources(sources)
+
+    def _on_worker_finished(self, data: dict[str, Any]) -> None:
+        cancelled = bool(data.get("cancelled", False))
+        reply = self.panel.finish_turn(cancelled=cancelled)
+        if cancelled:
+            self.character.set_state(CharacterState.IDLE)
+            return
+        self.character.set_state(CharacterState.HAPPY)
+        if not self.panel.isVisible() and reply:
+            first_line = reply.splitlines()[0]
+            self.bubble.show_message(first_line, self.character.frameGeometry(), duration_ms=5000)
+
+    def _on_worker_error(self, message: str) -> None:
+        self.panel.show_error(message)
+        self.character.set_state(CharacterState.ERROR, error_message=message)
+        if not self.panel.isVisible():
+            self.bubble.show_message(
+                message,
+                self.character.frameGeometry(),
+                duration_ms=6000,
+                is_error=True,
+            )
+
+    def _on_status_snapshot(self, info: dict[str, Any]) -> None:
+        online = bool(info.get("ollama_reachable", False))
+        model = str(info.get("model") or "")
+        ram = info.get("ram_mb", "--")
+        if online:
+            self.panel.set_status_text(f"{model} (online) | {ram} MB")
+            if self.animator.state == CharacterState.ERROR:
+                self.character.set_state(CharacterState.IDLE)
+                self.bubble.hide()
+        else:
+            self.panel.set_status_text(f"{model} (offline) | {ram} MB")
+            if self.animator.state == CharacterState.IDLE:
+                self.character.set_state(
+                    CharacterState.ERROR,
+                    error_message="Ollama isn't running",
+                )
+                self.bubble.show_message(
+                    "Ollama isn't running (start with `ollama serve`)",
+                    self.character.frameGeometry(),
+                    duration_ms=6000,
+                    is_error=True,
+                )
+
+    def shutdown(self) -> None:
+        """Stop timers, worker thread, and tray icon cleanly."""
+        self._typing_idle_timer.stop()
+        self.character.set_paused(True)
+        self.tray.hide()
+        self.worker.shutdown()
+
+    def quit(self) -> None:
+        """Quit the desktop application cleanly."""
+        self.shutdown()
+        self.qt_app.quit()
+
+
+def launch_desktop(config_path: Path | None = None) -> int:
+    """Entry point for `friday desktop`."""
+    configure_os_app_behavior()
+    lifecycle = AppLifecycle.from_config_files(user_config_path=config_path)
+    asyncio.run(lifecycle.startup())
+    backend = lifecycle.get_active_llm()
+    search_provider = lifecycle.get_active_search()
+
+    qt_app = QApplication.instance() or QApplication([])
+    qt_app.setQuitOnLastWindowClosed(False)
+
+    lifecycle.paths.cache_dir.mkdir(parents=True, exist_ok=True)
+    lock_file = QLockFile(str(lifecycle.paths.cache_dir / "friday-desktop.lock"))
+    lock_file.setStaleLockTime(0)
+    if not lock_file.tryLock(100):
+        print("Friday desktop is already running.")
+        return 1
+
+    position_file = lifecycle.paths.data_dir / "desktop_positions.json"
+    controller = DesktopController(
+        qt_app=qt_app,
+        backend=backend,
+        search_provider=search_provider,
+        config=lifecycle.config,
+        position_file=position_file,
+    )
+    qt_app.aboutToQuit.connect(controller.shutdown)
+    controller.start()
+    try:
+        return int(qt_app.exec())
+    finally:
+        lock_file.unlock()

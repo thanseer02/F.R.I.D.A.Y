@@ -53,3 +53,11 @@ keywords = [
   "exchange rate",
   "release date"
 ]
+
+[desktop]
+character_size = 96
+always_on_top = true
+start_position = "bottom-right"
+sleep_after_seconds = 120
+reduce_motion = "auto"
+theme = "system"

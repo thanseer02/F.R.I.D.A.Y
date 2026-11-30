@@ -1,0 +1,179 @@
+"""QThread asyncio worker bridging ChatEngine and Qt UI signals."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Coroutine
+import contextlib
+import logging
+import threading
+from typing import Any
+
+from PySide6.QtCore import QThread, Signal
+
+from friday.core.chat_engine import ChatEngine, PageFetcher
+from friday.core.config import AssistantConfig
+from friday.core.stats import collect_stats
+from friday.interfaces.llm import LLMBackend
+from friday.interfaces.search import SearchProvider
+
+
+class ChatWorker(QThread):
+    """Runs a dedicated asyncio event loop in a worker thread for Friday."""
+
+    status_changed = Signal(dict)
+    token_received = Signal(str)
+    sources_received = Signal(list)
+    turn_finished = Signal(dict)
+    error_occurred = Signal(str)
+    status_snapshot = Signal(dict)
+    chat_cleared = Signal()
+
+    def __init__(
+        self,
+        backend: LLMBackend,
+        *,
+        search_provider: SearchProvider | None = None,
+        config: AssistantConfig | None = None,
+        page_fetcher: PageFetcher | None = None,
+        logger: logging.Logger | None = None,
+        parent: Any | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.engine = ChatEngine(
+            backend,
+            search_provider=search_provider,
+            config=config,
+            page_fetcher=page_fetcher,
+            logger=logger,
+        )
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_ready = threading.Event()
+        self._active_task: asyncio.Task[None] | None = None
+        self._web_search_enabled = True
+
+    def set_web_search_enabled(self, enabled: bool) -> None:
+        """Toggle web search for subsequent turns."""
+        self._web_search_enabled = bool(enabled)
+
+    def run(self) -> None:
+        """Start the dedicated asyncio event loop inside this QThread."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        self._loop_ready.set()
+        try:
+            loop.run_forever()
+        finally:
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.close()
+            self._loop = None
+
+    def _submit(self, coro: Coroutine[Any, Any, Any]) -> None:
+        self._loop_ready.wait(timeout=5.0)
+        if self._loop is None or self._loop.is_closed():
+            coro.close()
+            return
+        asyncio.run_coroutine_threadsafe(coro, self._loop)
+
+    def send_message(self, text: str) -> None:
+        """Schedule a streaming chat turn on the worker asyncio loop."""
+        self._submit(self._run_turn(text, self._web_search_enabled))
+
+    def stop_generation(self) -> None:
+        """Cancel the currently running chat turn if active."""
+        if self._loop is None or self._loop.is_closed():
+            return
+
+        def _cancel() -> None:
+            if self._active_task is not None and not self._active_task.done():
+                self._active_task.cancel()
+
+        self._loop.call_soon_threadsafe(_cancel)
+
+    def new_chat(self) -> None:
+        """Cancel any active turn and clear conversation history."""
+        self._submit(self._clear_chat())
+
+    def check_status(self) -> None:
+        """Fetch process + Ollama status on demand and emit status_snapshot."""
+        self._submit(self._fetch_status())
+
+    async def _clear_chat(self) -> None:
+        if self._active_task is not None and not self._active_task.done():
+            self._active_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._active_task
+        self.engine.clear()
+        self.chat_cleared.emit()
+
+    async def _fetch_status(self) -> None:
+        stats = await collect_stats(self.engine.ollama_host)
+        loaded = stats.ollama_models[0].name if stats.ollama_models else None
+        self.status_snapshot.emit(
+            {
+                "model": self.engine.model_name,
+                "ollama_reachable": stats.ollama_reachable,
+                "loaded_model": loaded,
+                "ram_mb": round(stats.process.ram_mb, 1),
+            }
+        )
+
+    async def _run_turn(self, text: str, web_search: bool) -> None:
+        if self._active_task is not None and not self._active_task.done():
+            self._active_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._active_task
+
+        task = asyncio.current_task()
+        self._active_task = task
+        gen = self.engine.send_message(text, web_search=web_search)
+        had_error = False
+        try:
+            async for event in gen:
+                if event.type == "status":
+                    self.status_changed.emit(dict(event.data))
+                elif event.type == "token":
+                    self.token_received.emit(str(event.data.get("text", "")))
+                elif event.type == "sources":
+                    self.sources_received.emit(list(event.data.get("items") or []))
+                elif event.type == "error":
+                    had_error = True
+                    self.error_occurred.emit(
+                        str(event.data.get("message") or "Ollama isn't running.")
+                    )
+                elif event.type == "done":
+                    self.turn_finished.emit({**event.data, "cancelled": False})
+        except asyncio.CancelledError:
+            self.turn_finished.emit({"reply": "", "cancelled": True})
+        except Exception as exc:
+            if not had_error:
+                self.error_occurred.emit(f"{type(exc).__name__}: {exc}")
+        finally:
+            with contextlib.suppress(Exception):
+                await gen.aclose()
+            if self._active_task is task:
+                self._active_task = None
+
+    def shutdown(self) -> None:
+        """Stop any active turn, unload backend, and cleanly exit the QThread."""
+        if self._loop is None or self._loop.is_closed():
+            return
+
+        async def _teardown() -> None:
+            if self._active_task is not None and not self._active_task.done():
+                self._active_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._active_task
+            with contextlib.suppress(Exception):
+                await self.engine.backend.unload()
+
+        fut = asyncio.run_coroutine_threadsafe(_teardown(), self._loop)
+        with contextlib.suppress(Exception):
+            fut.result(timeout=3.0)
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self.wait(3000)

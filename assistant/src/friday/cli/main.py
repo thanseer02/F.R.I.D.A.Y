@@ -1,16 +1,13 @@
-"""Typer CLI implementing `friday chat`, `friday stats`, and `friday ui`."""
+"""Typer CLI implementing `friday chat`, `friday stats`, and `friday desktop`."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 import logging
 from pathlib import Path
-import secrets
 import sys
-import threading
 from typing import Optional
-import webbrowser
 
 import typer
 
@@ -188,94 +185,37 @@ async def _run_stats_command(config_path: Optional[Path]) -> str:
     return format_stats(stats)
 
 
-def _run_ui_command(
-    config_path: Optional[Path],
-    port: int,
-    no_browser: bool,
-    window: bool,
+@app.command("desktop")
+def desktop_command(
+    config: Optional[Path] = typer.Option(
+        None,
+        "--config",
+        "-c",
+        help="Optional override TOML configuration file.",
+    ),
 ) -> None:
-    import uvicorn
-
-    from friday.ui.server import create_ui_app, find_free_port
-
-    if window:
-        try:
-            import webview
-        except ImportError:
-            _default_output(
-                "pywebview is not installed. Install optional window support with: "
-                'pip install "friday[window]"',
-                newline=True,
-            )
-            raise typer.Exit(code=1)
-
-    chosen_port = port if port > 0 else find_free_port("127.0.0.1")
-    token = secrets.token_urlsafe(32)
-    url = f"http://127.0.0.1:{chosen_port}/?token={token}"
-
-    lifecycle = AppLifecycle.from_config_files(user_config_path=config_path)
-
-    async def _serve_browser() -> None:
-        await lifecycle.startup()
-        backend = lifecycle.get_active_llm()
-        search_provider = lifecycle.get_active_search()
-        ui_app = create_ui_app(
-            backend=backend,
-            search_provider=search_provider,
-            config=lifecycle.config,
-            port=chosen_port,
-            auth_token=token,
-            lifecycle=lifecycle,
-        )
-        uv_config = uvicorn.Config(
-            ui_app,
-            host="127.0.0.1",
-            port=chosen_port,
-            workers=1,
-            log_level="warning",
-        )
-        server = uvicorn.Server(uv_config)
-        _default_output(f"Friday UI running at {url} (Press Ctrl+C to quit)", newline=True)
-        if not no_browser:
-            asyncio.get_running_loop().call_later(0.25, webbrowser.open, url)
-        await server.serve()
-
-    if not window:
-        try:
-            asyncio.run(_serve_browser())
-        except KeyboardInterrupt:
-            pass
-        return
-
-    # Native desktop webview path (pywebview requires main thread on macOS).
-    asyncio.run(lifecycle.startup())
-    backend = lifecycle.get_active_llm()
-    search_provider = lifecycle.get_active_search()
-    ui_app = create_ui_app(
-        backend=backend,
-        search_provider=search_provider,
-        config=lifecycle.config,
-        port=chosen_port,
-        auth_token=token,
-        lifecycle=lifecycle,
-    )
-    server = uvicorn.Server(
-        uvicorn.Config(
-            ui_app,
-            host="127.0.0.1",
-            port=chosen_port,
-            workers=1,
-            log_level="warning",
-        )
-    )
-    server_thread = threading.Thread(target=server.run, daemon=True)
-    server_thread.start()
+    """Launch the native Friday floating desktop character and chat panel."""
     try:
-        webview.create_window(lifecycle.config.persona.name, url)
-        webview.start()
-    finally:
-        server.should_exit = True
-        server_thread.join(timeout=3.0)
+        from friday.desktop.app import launch_desktop
+    except ImportError:
+        _default_output(
+            'PySide6 is not installed. Install desktop support with: pip install -e ".[desktop]"',
+            newline=True,
+        )
+        raise typer.Exit(code=1)
+
+    raise typer.Exit(code=launch_desktop(config_path=config))
+
+
+@app.command("ui", deprecated=True)
+def ui_command() -> None:
+    """Deprecated: web UI was replaced by the native desktop app (`friday desktop`)."""
+    sys.stderr.write(
+        "DeprecationWarning: 'friday ui' has been replaced by the native desktop app. "
+        "Please use 'friday desktop' instead.\n"
+    )
+    sys.stderr.flush()
+    raise typer.Exit(code=1)
 
 
 @app.callback()
@@ -313,35 +253,6 @@ def stats_command(
     """Print Friday process and local Ollama resource usage once."""
     output = asyncio.run(_run_stats_command(config))
     _default_output(output, newline=True)
-
-
-@app.command("ui")
-def ui_command(
-    config: Optional[Path] = typer.Option(
-        None,
-        "--config",
-        "-c",
-        help="Optional override TOML configuration file.",
-    ),
-    port: int = typer.Option(
-        0,
-        "--port",
-        "-p",
-        help="Port on 127.0.0.1 (0 picks a free port automatically).",
-    ),
-    no_browser: bool = typer.Option(
-        False,
-        "--no-browser",
-        help="Start the local UI server without opening a browser tab.",
-    ),
-    window: bool = typer.Option(
-        False,
-        "--window",
-        help="Open in a native window using optional pywebview.",
-    ),
-) -> None:
-    """Launch the local Friday chat UI in your browser (or native window)."""
-    _run_ui_command(config, port, no_browser, window)
 
 
 def main() -> None:

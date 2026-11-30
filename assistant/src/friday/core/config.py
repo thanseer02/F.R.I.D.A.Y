@@ -150,6 +150,25 @@ class RouterSection(BaseModel):
     )
 
 
+class DesktopSection(BaseModel):
+    """Desktop character, positioning, motion, and theme settings."""
+
+    character_size: int = Field(default=96, ge=48, le=256)
+    always_on_top: bool = True
+    start_position: str = "bottom-right"
+    sleep_after_seconds: int = Field(default=120, ge=10)
+    reduce_motion: bool | str = "auto"
+    theme: str = "system"
+
+    @field_validator("theme")
+    @classmethod
+    def validate_theme(cls, value: str) -> str:
+        lower = value.strip().lower()
+        if lower not in {"system", "light", "dark"}:
+            raise ValueError("desktop.theme must be one of 'system', 'light', 'dark'.")
+        return lower
+
+
 class AssistantConfig(BaseModel):
     """Validated root configuration model."""
 
@@ -159,6 +178,7 @@ class AssistantConfig(BaseModel):
     plugins: PluginsSection = Field(default_factory=PluginsSection)
     search: SearchSection = Field(default_factory=SearchSection)
     router: RouterSection = Field(default_factory=RouterSection)
+    desktop: DesktopSection = Field(default_factory=DesktopSection)
 
 
 def build_system_prompt(persona_name: str) -> str:
