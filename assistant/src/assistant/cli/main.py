@@ -115,11 +115,14 @@ async def run_chat_loop(
             if on_activity is not None:
                 on_activity()
 
-            route = await route_message(
-                stripped,
-                keywords=cfg.router.keywords,
-                backend=backend,
-            )
+            if search_provider is None:
+                route = "CHAT"
+            else:
+                route = await route_message(
+                    stripped,
+                    keywords=cfg.router.keywords,
+                    backend=backend,
+                )
 
             if route == "SEARCH" and search_provider is not None:
                 search_query = await rewrite_query(
