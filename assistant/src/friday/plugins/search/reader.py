@@ -7,9 +7,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from assistant.interfaces.search import PageContent, SearchResult
+from friday.interfaces.search import PageContent, SearchResult
 
-DEFAULT_USER_AGENT = "AssistantLocalBot/0.1 (+https://localhost)"
+DEFAULT_USER_AGENT = "FridayLocalBot/0.1 (+https://localhost)"
 
 
 def _extract_main_text(html: str) -> str:

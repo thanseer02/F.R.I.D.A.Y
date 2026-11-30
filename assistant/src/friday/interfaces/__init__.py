@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from assistant.interfaces.llm import ChatMessage, LLMBackend
-from assistant.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
-from assistant.interfaces.tool import Tool, ToolResult
+from friday.interfaces.llm import ChatMessage, LLMBackend
+from friday.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
+from friday.interfaces.tool import Tool, ToolResult
 
 __all__ = [
     "ChatMessage",

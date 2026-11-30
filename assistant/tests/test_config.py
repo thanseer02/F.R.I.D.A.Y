@@ -1,4 +1,4 @@
-"""Unit tests for TOML config loading, merging, and Pydantic validation."""
+"""Unit tests for TOML config loading, merging, persona, and Pydantic validation."""
 
 from __future__ import annotations
 
@@ -7,15 +7,16 @@ from pathlib import Path
 from pydantic import ValidationError
 import pytest
 
-from assistant.core.config import DEFAULT_CONFIG_PATH, load_config
+from friday.core.config import DEFAULT_CONFIG_PATH, build_system_prompt, load_config
 
 
 def test_load_default_config(tmp_path: Path) -> None:
     missing_user_cfg = tmp_path / "nonexistent.toml"
     cfg = load_config(default_path=DEFAULT_CONFIG_PATH, user_config_path=missing_user_cfg)
 
-    assert cfg.app.name == "assistant"
+    assert cfg.app.name == "friday"
     assert cfg.app.log_level == "INFO"
+    assert cfg.persona.name == "Friday"
     assert cfg.plugins.llm.active == "ollama"
 
     backends = cfg.plugins.llm.get_backend_configs()
@@ -36,7 +37,6 @@ def test_user_config_deep_merge_override(tmp_path: Path) -> None:
     assert cfg.app.log_level == "DEBUG"
     backends = cfg.plugins.llm.get_backend_configs()
     assert backends["ollama"].keep_alive == "5m"
-    # Unchanged keys from default.toml remain intact.
     assert backends["ollama"].model == "llama3.2:3b"
 
 
@@ -61,3 +61,13 @@ def test_search_and_router_config_defaults_and_override(tmp_path: Path) -> None:
     assert cfg.search.cache_ttl == 120
     assert "ddg" in cfg.search.providers
     assert "latest" in cfg.router.keywords
+
+
+def test_persona_override_in_system_prompt(tmp_path: Path) -> None:
+    user_cfg = tmp_path / "config.toml"
+    user_cfg.write_text('[persona]\nname = "Friday"\n', encoding="utf-8")
+
+    cfg = load_config(default_path=DEFAULT_CONFIG_PATH, user_config_path=user_cfg)
+    prompt = build_system_prompt(cfg.persona.name)
+
+    assert "Friday" in prompt

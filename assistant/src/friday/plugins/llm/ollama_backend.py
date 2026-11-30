@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
-from assistant.interfaces.llm import ChatMessage, LLMBackend
+from friday.interfaces.llm import ChatMessage, LLMBackend
 
 
 class OllamaBackend(LLMBackend):

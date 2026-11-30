@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from assistant.core.conversation import ConversationManager
+from friday.core.conversation import ConversationManager
 
 
 def test_conversation_keeps_system_prompt_and_drops_oldest_turns() -> None:

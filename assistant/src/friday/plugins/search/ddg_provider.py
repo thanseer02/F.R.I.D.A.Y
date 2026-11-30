@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from assistant.interfaces.search import SearchError, SearchProvider, SearchResult
+from friday.interfaces.search import SearchError, SearchProvider, SearchResult
 
 
 class DDGSearchProvider(SearchProvider):

@@ -6,13 +6,13 @@ import asyncio
 import logging
 from pathlib import Path
 
-from assistant.core.config import AssistantConfig, load_config, parse_keep_alive_seconds
-from assistant.core.events import Event, EventBus
-from assistant.core.logger import create_logger
-from assistant.core.registry import PluginRegistry
-from assistant.interfaces.llm import LLMBackend
-from assistant.interfaces.search import SearchProvider
-from assistant.platform.paths import AppPaths, get_app_paths
+from friday.core.config import AssistantConfig, load_config, parse_keep_alive_seconds
+from friday.core.events import Event, EventBus
+from friday.core.logger import create_logger
+from friday.core.registry import PluginRegistry
+from friday.interfaces.llm import LLMBackend
+from friday.interfaces.search import SearchProvider
+from friday.platform.paths import AppPaths, get_app_paths, migrate_legacy_app_data
 
 
 class AppLifecycle:
@@ -47,7 +47,9 @@ class AppLifecycle:
         default_path: Path | None = None,
         user_config_path: Path | None = None,
     ) -> AppLifecycle:
-        """Construct an AppLifecycle from TOML configuration files."""
+        """Migrate legacy `assistant` folders if needed, then load TOML config."""
+        if user_config_path is None:
+            migrate_legacy_app_data()
         cfg = load_config(default_path=default_path, user_config_path=user_config_path)
         return cls(cfg)
 

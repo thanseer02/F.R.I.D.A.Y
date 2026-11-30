@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from assistant.platform.paths import get_app_paths
+from friday.platform.paths import get_app_paths
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "default.toml"
 VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -17,7 +17,7 @@ VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 class AppSection(BaseModel):
     """Top-level application settings."""
 
-    name: str = "assistant"
+    name: str = "friday"
     log_level: str = "INFO"
     structured_logs: bool = False
 
@@ -28,6 +28,20 @@ class AppSection(BaseModel):
         if upper not in VALID_LOG_LEVELS:
             raise ValueError(f"log_level must be one of {sorted(VALID_LOG_LEVELS)}, got '{value}'")
         return upper
+
+
+class PersonaSection(BaseModel):
+    """Assistant persona settings."""
+
+    name: str = "Friday"
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("persona.name must be non-empty.")
+        return cleaned
 
 
 class LLMBackendEntry(BaseModel):
@@ -61,7 +75,7 @@ class LLMPluginsSection(BaseModel):
 
 
 class SearchPluginsSection(BaseModel):
-    """Search plugin selection (populated in later phases)."""
+    """Search plugin selection (legacy compatibility section)."""
 
     model_config = ConfigDict(extra="allow")
     active: str = ""
@@ -124,9 +138,18 @@ class AssistantConfig(BaseModel):
     """Validated root configuration model."""
 
     app: AppSection = Field(default_factory=AppSection)
+    persona: PersonaSection = Field(default_factory=PersonaSection)
     plugins: PluginsSection = Field(default_factory=PluginsSection)
     search: SearchSection = Field(default_factory=SearchSection)
     router: RouterSection = Field(default_factory=RouterSection)
+
+
+def build_system_prompt(persona_name: str) -> str:
+    """Build the default chat system prompt using the configured persona name."""
+    return (
+        f"You are {persona_name}, a friendly, casual, concise assistant. "
+        "If you don't know, say so."
+    )
 
 
 def parse_keep_alive_seconds(keep_alive: str | int) -> float | None:
@@ -170,11 +193,7 @@ def load_config(
     default_path: Path | None = None,
     user_config_path: Path | None = None,
 ) -> AssistantConfig:
-    """Load default TOML config, merge user overrides if present, and validate.
-
-    If ``user_config_path`` is omitted, resolves the user override file inside
-    the OS-standard ``platformdirs`` config directory.
-    """
+    """Load default TOML config, merge user overrides if present, and validate."""
     base_path = default_path or DEFAULT_CONFIG_PATH
     if not base_path.is_file():
         raise FileNotFoundError(f"Default config file not found: {base_path}")
@@ -182,7 +201,7 @@ def load_config(
     merged = _read_toml(base_path)
 
     if user_config_path is None:
-        app_name = str(merged.get("app", {}).get("name", "assistant"))
+        app_name = str(merged.get("app", {}).get("name", "friday"))
         user_config_path = get_app_paths(app_name).user_config_file
 
     if user_config_path.is_file():

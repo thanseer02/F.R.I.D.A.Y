@@ -6,13 +6,13 @@ from collections.abc import AsyncIterator, Sequence
 
 import pytest
 
-from assistant.cli.main import run_chat_loop
-from assistant.core.config import AssistantConfig
-from assistant.core.events import Event, EventBus
-from assistant.core.lifecycle import AppLifecycle
-from assistant.interfaces.llm import ChatMessage, LLMBackend
-from assistant.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
-from assistant.platform.paths import AppPaths
+from friday.cli.main import run_chat_loop
+from friday.core.config import AssistantConfig, PersonaSection, build_system_prompt
+from friday.core.events import Event, EventBus
+from friday.core.lifecycle import AppLifecycle
+from friday.interfaces.llm import ChatMessage, LLMBackend
+from friday.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
+from friday.platform.paths import AppPaths
 
 
 class FakeBackend(LLMBackend):
@@ -34,7 +34,6 @@ class FakeBackend(LLMBackend):
     ) -> AsyncIterator[str]:
         self.calls.append((list(messages), stream))
         if not stream:
-            # Query rewriter or router fallback call
             yield "latest Python 3.13 release features"
             return
         for chunk in self._reply_chunks:
@@ -67,7 +66,7 @@ class FakeSearchProvider(SearchProvider):
 @pytest.mark.asyncio
 async def test_chat_loop_streams_and_unloads_with_fake_backend() -> None:
     backend = FakeBackend(("Hi ", "there!"))
-    prompts = iter(["Hello assistant", "exit"])
+    prompts = iter(["Hello Friday", "exit"])
     outputs: list[str] = []
 
     async def fake_input(_prompt: str) -> str:
@@ -85,13 +84,45 @@ async def test_chat_loop_streams_and_unloads_with_fake_backend() -> None:
     assert len(backend.calls) == 1
     sent_messages, used_stream = backend.calls[0]
     assert used_stream is True
-    assert sent_messages[0] == ChatMessage(role="user", content="Hello assistant")
+    assert sent_messages[0] == ChatMessage(
+        role="system",
+        content=build_system_prompt("Friday"),
+    )
+    assert sent_messages[1] == ChatMessage(role="user", content="Hello Friday")
     assert history == [
-        ChatMessage(role="user", content="Hello assistant"),
+        ChatMessage(role="system", content=build_system_prompt("Friday")),
+        ChatMessage(role="user", content="Hello Friday"),
         ChatMessage(role="assistant", content="Hi there!"),
     ]
-    assert "Hi there!\n" in "".join(outputs)
+    rendered = "".join(outputs)
+    assert "Friday: Hi there!\n" in rendered
     assert backend.unloaded is True
+
+
+@pytest.mark.asyncio
+async def test_persona_name_from_config_appears_in_system_prompt() -> None:
+    backend = FakeBackend(("Ready.",))
+    prompts = iter(["hey", "exit"])
+    outputs: list[str] = []
+    cfg = AssistantConfig(persona=PersonaSection(name="Friday-Test"))
+
+    async def fake_input(_prompt: str) -> str:
+        return next(prompts)
+
+    def fake_output(text: str, newline: bool = False) -> None:
+        outputs.append(text + ("\n" if newline else ""))
+
+    await run_chat_loop(
+        backend,
+        read_input=fake_input,
+        write_output=fake_output,
+        config=cfg,
+    )
+
+    sent_messages, _ = backend.calls[0]
+    assert sent_messages[0].role == "system"
+    assert "Friday-Test" in sent_messages[0].content
+    assert "Friday-Test: Ready.\n" in "".join(outputs)
 
 
 @pytest.mark.asyncio
@@ -136,10 +167,12 @@ async def test_chat_loop_integration_with_search_grounding_and_clean_history() -
 
     rendered = "".join(outputs)
     assert "(searching: latest Python 3.13 release features)" in rendered
+    assert "Friday: Python 3.13 added free-threading [1].\n" in rendered
     assert "Sources:\n[1] Python 3.13 Docs - https://docs.python.org/3.13/" in rendered
 
-    # History contains ONLY plain user questions and assistant answers (never search dump).
+    # History contains ONLY system prompt + plain user questions and answers (never search dump).
     assert history == [
+        ChatMessage(role="system", content=build_system_prompt("Friday")),
         ChatMessage(role="user", content="hi"),
         ChatMessage(role="assistant", content="Python 3.13 added free-threading [1]."),
         ChatMessage(role="user", content="what is the latest Python release?"),
@@ -171,15 +204,15 @@ async def test_chat_loop_handles_search_failure_gracefully() -> None:
     )
 
     rendered = "".join(outputs)
-    assert "couldn't complete the web search right now" in rendered
-    assert history == []
+    assert "Friday: Sorry, I couldn't complete the web search right now" in rendered
+    assert history == [ChatMessage(role="system", content=build_system_prompt("Friday"))]
     assert backend.unloaded is True
 
 
 @pytest.mark.asyncio
 async def test_lifecycle_resolves_fake_backend_and_emits_events(tmp_path) -> None:
     config = AssistantConfig.model_validate(
-        {"app": {"name": "assistant", "log_level": "INFO"}, "plugins": {"llm": {"active": "fake"}}}
+        {"app": {"name": "friday", "log_level": "INFO"}, "plugins": {"llm": {"active": "fake"}}}
     )
     paths = AppPaths(
         config_dir=tmp_path / "cfg",

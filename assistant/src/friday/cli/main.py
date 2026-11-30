@@ -1,4 +1,4 @@
-"""Typer CLI implementing `assistant chat` with history and grounded web search."""
+"""Typer CLI implementing `friday chat` with history, persona, and grounded web search."""
 
 from __future__ import annotations
 
@@ -6,23 +6,23 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 import sys
-from typing import Any, Optional
+from typing import Optional
 
 import typer
 
-from assistant.core.cache import SearchCache
-from assistant.core.config import AssistantConfig
-from assistant.core.conversation import ConversationManager
-from assistant.core.grounding import build_grounded_messages, format_sources_footer
-from assistant.core.lifecycle import AppLifecycle
-from assistant.core.query_rewriter import rewrite_query
-from assistant.core.router import route_message
-from assistant.interfaces.llm import ChatMessage, LLMBackend
-from assistant.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
+from friday.core.cache import SearchCache
+from friday.core.config import AssistantConfig, build_system_prompt
+from friday.core.conversation import ConversationManager
+from friday.core.grounding import build_grounded_messages, format_sources_footer
+from friday.core.lifecycle import AppLifecycle
+from friday.core.query_rewriter import rewrite_query
+from friday.core.router import route_message
+from friday.interfaces.llm import ChatMessage, LLMBackend
+from friday.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
 
 app = typer.Typer(
-    name="assistant",
-    help="Lightweight, event-driven local AI assistant.",
+    name="friday",
+    help="Friday: lightweight, event-driven local AI assistant.",
     no_args_is_help=True,
 )
 
@@ -48,7 +48,7 @@ async def _default_page_fetcher(
     max_bytes: int,
     max_chars: int,
 ) -> list[PageContent]:
-    from assistant.plugins.search.reader import fetch_all_pages
+    from friday.plugins.search.reader import fetch_all_pages
 
     return await fetch_all_pages(
         results,
@@ -62,8 +62,9 @@ async def _stream_reply(
     backend: LLMBackend,
     messages: Sequence[ChatMessage],
     writer: OutputWriter,
+    speaker_label: str,
 ) -> str:
-    writer("Assistant: ", False)
+    writer(f"{speaker_label}: ", False)
     chunks: list[str] = []
     async for chunk in backend.chat(messages, stream=True):
         chunks.append(chunk)
@@ -90,10 +91,20 @@ async def run_chat_loop(
     cfg = config or AssistantConfig()
     fetcher = page_fetcher or _default_page_fetcher
 
+    persona_name = cfg.persona.name
+    effective_system_prompt = (
+        system_prompt
+        if system_prompt is not None
+        else build_system_prompt(persona_name)
+    )
+
     active_llm_cfg = cfg.plugins.llm.get_backend_configs().get(cfg.plugins.llm.active)
     num_ctx = active_llm_cfg.num_ctx if active_llm_cfg is not None else 4096
 
-    conversation = ConversationManager(num_ctx=num_ctx, system_prompt=system_prompt)
+    conversation = ConversationManager(
+        num_ctx=num_ctx,
+        system_prompt=effective_system_prompt,
+    )
     search_cache = cache or SearchCache(ttl_seconds=float(cfg.search.cache_ttl))
 
     writer("Type 'exit' or 'quit' to end the session.", True)
@@ -145,7 +156,7 @@ async def run_chat_loop(
                             search_cache.set(search_query, cfg.search.max_results, results)
                 except (SearchError, Exception):
                     writer(
-                        "Assistant: Sorry, I couldn't complete the web search right now "
+                        f"{persona_name}: Sorry, I couldn't complete the web search right now "
                         "(check your internet connection or try again).",
                         True,
                     )
@@ -153,7 +164,7 @@ async def run_chat_loop(
 
                 if not results:
                     writer(
-                        f"Assistant: I searched for '{search_query}' but found no results.",
+                        f"{persona_name}: I searched for '{search_query}' but found no results.",
                         True,
                     )
                     continue
@@ -171,11 +182,16 @@ async def run_chat_loop(
                 )
 
                 try:
-                    reply = await _stream_reply(backend, grounded_messages, writer)
+                    reply = await _stream_reply(
+                        backend,
+                        grounded_messages,
+                        writer,
+                        persona_name,
+                    )
                 except Exception:
                     writer("", True)
                     writer(
-                        "Assistant: Sorry, the local LLM failed to generate a response.",
+                        f"{persona_name}: Sorry, the local LLM failed to generate a response.",
                         True,
                     )
                     continue
@@ -190,11 +206,16 @@ async def run_chat_loop(
             else:
                 conversation.add_user_message(stripped)
                 try:
-                    reply = await _stream_reply(backend, conversation.get_messages(), writer)
+                    reply = await _stream_reply(
+                        backend,
+                        conversation.get_messages(),
+                        writer,
+                        persona_name,
+                    )
                 except Exception:
                     writer("", True)
                     writer(
-                        "Assistant: Sorry, the local LLM failed to respond. Is Ollama running?",
+                        f"{persona_name}: Sorry, the local LLM failed to respond. Is Ollama running?",
                         True,
                     )
                     continue
@@ -227,7 +248,7 @@ async def _run_chat_session(config_path: Optional[Path]) -> None:
 
 @app.callback()
 def cli_root() -> None:
-    """Local AI assistant CLI."""
+    """Friday local AI assistant CLI."""
 
 
 @app.command("chat")
@@ -244,7 +265,17 @@ def chat_command(
 
 
 def main() -> None:
-    """CLI entry point declared in pyproject.toml."""
+    """Primary CLI entry point (`friday`)."""
+    app()
+
+
+def deprecated_assistant_main() -> None:
+    """Temporary alias entry point (`assistant`) with deprecation warning."""
+    sys.stderr.write(
+        "DeprecationWarning: 'assistant' is deprecated and will be removed in a future release. "
+        "Please use 'friday' instead (e.g., `friday chat`).\n"
+    )
+    sys.stderr.flush()
     app()
 
 

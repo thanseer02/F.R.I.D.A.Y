@@ -1,4 +1,4 @@
-"""Local AI assistant package."""
+"""Friday: lightweight, event-driven local AI assistant."""
 
 from __future__ import annotations
 

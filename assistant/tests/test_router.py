@@ -6,9 +6,9 @@ from collections.abc import AsyncIterator, Sequence
 
 import pytest
 
-from assistant.core.config import RouterSection
-from assistant.core.router import route_message
-from assistant.interfaces.llm import ChatMessage, LLMBackend
+from friday.core.config import RouterSection
+from friday.core.router import route_message
+from friday.interfaces.llm import ChatMessage, LLMBackend
 
 
 class FakeRouterLLM(LLMBackend):

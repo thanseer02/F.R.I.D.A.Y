@@ -6,7 +6,7 @@ from collections.abc import Sequence
 import re
 from typing import Literal
 
-from assistant.interfaces.llm import ChatMessage, LLMBackend
+from friday.interfaces.llm import ChatMessage, LLMBackend
 
 RouteDecision = Literal["CHAT", "SEARCH"]
 

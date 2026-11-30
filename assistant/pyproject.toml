@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "assistant"
+name = "friday"
 version = "0.1.0"
-description = "Lightweight, event-driven local AI assistant for macOS and Windows."
+description = "Friday: lightweight, event-driven local AI assistant for macOS and Windows."
 requires-python = ">=3.11"
 dependencies = [
     "ddgs>=7.0.0",
@@ -24,7 +24,8 @@ dev = [
 ]
 
 [project.scripts]
-assistant = "assistant.cli.main:main"
+friday = "friday.cli.main:main"
+assistant = "friday.cli.main:deprecated_assistant_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

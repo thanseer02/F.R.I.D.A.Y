@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from assistant.interfaces.search import SearchResult
-from assistant.plugins.search import reader
+from friday.interfaces.search import SearchResult
+from friday.plugins.search import reader
 
 
 class _FakeResponse:

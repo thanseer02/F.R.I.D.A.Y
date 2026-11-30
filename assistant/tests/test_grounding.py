@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from assistant.core.grounding import (
+from friday.core.grounding import (
     GROUNDING_INSTRUCTION,
     build_grounded_messages,
     format_sources_footer,
 )
-from assistant.interfaces.llm import ChatMessage
-from assistant.interfaces.search import PageContent
+from friday.interfaces.llm import ChatMessage
+from friday.interfaces.search import PageContent
 
 
 def test_grounding_prompt_format_and_citations() -> None:

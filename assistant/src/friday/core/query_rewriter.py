@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from assistant.interfaces.llm import ChatMessage, LLMBackend
+from friday.interfaces.llm import ChatMessage, LLMBackend
 
 
 async def rewrite_query(

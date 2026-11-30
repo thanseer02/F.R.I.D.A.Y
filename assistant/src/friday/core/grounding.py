@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from assistant.interfaces.llm import ChatMessage
-from assistant.interfaces.search import PageContent
+from friday.interfaces.llm import ChatMessage
+from friday.interfaces.search import PageContent
 
 GROUNDING_INSTRUCTION = (
     "Answer ONLY from these sources. Cite sources inline like [1], [2]. "

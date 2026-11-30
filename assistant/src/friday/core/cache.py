@@ -6,7 +6,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 import time
 
-from assistant.interfaces.search import SearchResult
+from friday.interfaces.search import SearchResult
 
 
 class SearchCache:

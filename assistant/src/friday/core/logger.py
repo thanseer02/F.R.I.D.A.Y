@@ -26,7 +26,7 @@ class JsonLogFormatter(logging.Formatter):
 
 
 def create_logger(
-    name: str = "assistant",
+    name: str = "friday",
     level: str = "INFO",
     log_dir: Path | None = None,
     structured: bool = False,
@@ -60,7 +60,7 @@ def create_logger(
 
     if log_dir is not None:
         log_dir.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(log_dir / "assistant.log", encoding="utf-8")
+        file_handler = logging.FileHandler(log_dir / "friday.log", encoding="utf-8")
         file_handler.setLevel(numeric_level)
         file_handler.setFormatter(formatter)
         logger.addHandler(file_handler)

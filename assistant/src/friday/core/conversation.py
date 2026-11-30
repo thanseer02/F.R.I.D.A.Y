@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from math import ceil
 
-from assistant.interfaces.llm import ChatMessage
+from friday.interfaces.llm import ChatMessage
 
 
 def default_token_estimator(text: str) -> int:

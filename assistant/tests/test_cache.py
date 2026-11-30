@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from assistant.core.cache import SearchCache
-from assistant.interfaces.search import SearchResult
+from friday.core.cache import SearchCache
+from friday.interfaces.search import SearchResult
 
 
 def test_cache_ttl_expiration_and_lru_eviction() -> None:

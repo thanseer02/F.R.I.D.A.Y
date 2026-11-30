@@ -1,13 +1,16 @@
 [app]
-name = "assistant"
+name = "friday"
 log_level = "INFO"
 structured_logs = false
+
+[persona]
+name = "Friday"
 
 [plugins.llm]
 active = "ollama"
 
 [plugins.llm.ollama]
-factory = "assistant.plugins.llm.ollama_backend:create_ollama_backend"
+factory = "friday.plugins.llm.ollama_backend:create_ollama_backend"
 model = "llama3.2:3b"
 host = "http://localhost:11434"
 keep_alive = "2m"
@@ -23,7 +26,7 @@ max_page_bytes = 1048576
 cache_ttl = 600
 
 [search.providers.ddg]
-factory = "assistant.plugins.search.ddg_provider:create_ddg_provider"
+factory = "friday.plugins.search.ddg_provider:create_ddg_provider"
 max_results = 3
 
 [router]

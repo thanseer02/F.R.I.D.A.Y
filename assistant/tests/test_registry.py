@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from assistant.core.registry import PluginRegistry
+from friday.core.registry import PluginRegistry
 
 
 def test_registry_lazy_instantiation_and_caching() -> None:
