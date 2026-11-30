@@ -1,0 +1,48 @@
+"""Unit tests for TOML config loading, merging, and Pydantic validation."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import ValidationError
+import pytest
+
+from assistant.core.config import DEFAULT_CONFIG_PATH, load_config
+
+
+def test_load_default_config(tmp_path: Path) -> None:
+    missing_user_cfg = tmp_path / "nonexistent.toml"
+    cfg = load_config(default_path=DEFAULT_CONFIG_PATH, user_config_path=missing_user_cfg)
+
+    assert cfg.app.name == "assistant"
+    assert cfg.app.log_level == "INFO"
+    assert cfg.plugins.llm.active == "ollama"
+
+    backends = cfg.plugins.llm.get_backend_configs()
+    assert "ollama" in backends
+    assert backends["ollama"].model == "llama3.2:3b"
+    assert backends["ollama"].keep_alive == "2m"
+
+
+def test_user_config_deep_merge_override(tmp_path: Path) -> None:
+    user_cfg = tmp_path / "config.toml"
+    user_cfg.write_text(
+        '[app]\nlog_level = "debug"\n\n[plugins.llm.ollama]\nkeep_alive = "5m"\n',
+        encoding="utf-8",
+    )
+
+    cfg = load_config(default_path=DEFAULT_CONFIG_PATH, user_config_path=user_cfg)
+
+    assert cfg.app.log_level == "DEBUG"
+    backends = cfg.plugins.llm.get_backend_configs()
+    assert backends["ollama"].keep_alive == "5m"
+    # Unchanged keys from default.toml remain intact.
+    assert backends["ollama"].model == "llama3.2:3b"
+
+
+def test_invalid_config_raises_pydantic_validation_error(tmp_path: Path) -> None:
+    bad_cfg = tmp_path / "bad.toml"
+    bad_cfg.write_text('[app]\nlog_level = "VERBOSE"\n', encoding="utf-8")
+
+    with pytest.raises(ValidationError):
+        load_config(default_path=DEFAULT_CONFIG_PATH, user_config_path=bad_cfg)
