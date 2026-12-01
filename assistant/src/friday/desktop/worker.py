@@ -28,6 +28,7 @@ from friday.core.stats import (
 )
 from friday.core.tasks.parser import parse_relative_datetime
 from friday.core.tasks.service import TaskService
+from friday.core.tools.runner import ConfirmDecision, ToolRunner
 from friday.interfaces.llm import LLMBackend
 from friday.interfaces.search import SearchProvider
 
@@ -52,6 +53,7 @@ class ChatWorker(QThread):
     task_action_completed = Signal(dict)
     tasks_status_message = Signal(str)
     briefing_ready = Signal(object)
+    tool_permission_requested = Signal(str, str, bool)  # tool_name, args_json, can_always_allow
     chat_cleared = Signal()
 
     def __init__(
@@ -67,11 +69,14 @@ class ChatWorker(QThread):
         memory_manager: MemoryManager | None = None,
         task_service: TaskService | None = None,
         briefing_service: BriefingService | None = None,
+        tool_runner: ToolRunner | None = None,
         user_config_path: Path | None = None,
         parent: Any | None = None,
     ) -> None:
         super().__init__(parent)
         cfg = config or AssistantConfig()
+        self._perm_event = threading.Event()
+        self._perm_decision: ConfirmDecision = "deny"
         self.engine = ChatEngine(
             backend,
             search_provider=search_provider,
@@ -83,6 +88,8 @@ class ChatWorker(QThread):
             memory_manager=memory_manager,
             task_service=task_service,
             briefing_service=briefing_service,
+            tool_runner=tool_runner,
+            tool_confirm_cb=self._confirm_tool if tool_runner is not None else None,
             user_config_path=user_config_path,
             on_address_changed=self.address_changed.emit,
             on_memory_changed=self.memories_updated.emit,
@@ -163,6 +170,24 @@ class ChatWorker(QThread):
     def free_ollama_memory(self, model_name: str) -> None:
         """Ask Ollama to unload ``model_name`` now (keep_alive=0), then refresh stats."""
         self._submit(self._free_memory_and_refresh(model_name))
+
+    def resolve_tool_permission(self, decision: str) -> None:
+        """Unblock pending tool confirmation from the UI thread."""
+        self._perm_decision = (
+            decision if decision in {"allow_once", "always_allow", "deny"} else "deny"  # type: ignore[assignment]
+        )
+        self._perm_event.set()
+
+    async def _confirm_tool(self, tool: Any, args: dict[str, Any], can_always_allow: bool) -> ConfirmDecision:
+        self._perm_event.clear()
+        self._perm_decision = "deny"
+        self.tool_permission_requested.emit(
+            tool.name,
+            json.dumps(args, ensure_ascii=False),
+            bool(can_always_allow),
+        )
+        await asyncio.to_thread(self._perm_event.wait, 60.0)
+        return self._perm_decision
 
     def request_briefing(self, force_refresh: bool = False) -> None:
         """Fetch/assemble daily briefing on the worker thread (off UI thread)."""
@@ -468,3 +493,6 @@ class ChatWorker(QThread):
         if self.engine.task_service is not None:
             with contextlib.suppress(Exception):
                 self.engine.task_service.store.close()
+        if self.engine.tool_runner is not None and self.engine.tool_runner.audit_log is not None:
+            with contextlib.suppress(Exception):
+                self.engine.tool_runner.audit_log.close()

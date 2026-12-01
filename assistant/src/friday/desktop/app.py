@@ -22,6 +22,7 @@ from friday.core.config import (
     save_memory_config,
     save_panel_config,
     save_persona_config,
+    save_tools_config,
 )
 from friday.core.greetings import format_error_message
 from friday.core.lifecycle import AppLifecycle
@@ -31,6 +32,10 @@ from friday.core.reminders.tips import TipLibrary
 from friday.core.session_state import load_session_state
 from friday.core.tasks.service import TaskService
 from friday.core.tasks.store import TaskStore
+from friday.core.tools.audit import ToolAuditLog
+from friday.core.tools.registry import ToolRegistry
+from friday.core.tools.runner import ToolRunner
+from friday.plugins.tools.system_tools import register_default_tools
 from friday.desktop.animator import CharacterAnimator, CharacterState
 from friday.desktop.bubble import SpeechBubble
 from friday.desktop.character import CharacterWidget, detect_emotion_cue, is_thanks_message
@@ -110,6 +115,23 @@ class DesktopController:
             address_book=self.address_book if hasattr(self, "address_book") else None,
             backend=backend,
         )
+        self.tool_audit_log = ToolAuditLog(
+            resolved_rem_path.parent / "friday_tool_audit.db"
+            if reminder_db_path is not None
+            else Path("friday_tool_audit.db")
+        )
+        self.tool_registry = ToolRegistry()
+        register_default_tools(
+            self.tool_registry,
+            config=self.config.tools,
+            reminder_store=self.reminder_store,
+        )
+        self.tool_runner = ToolRunner(
+            self.tool_registry,
+            self.config.tools,
+            self.tool_audit_log,
+            on_always_allow=self._on_tool_always_allowed,
+        )
 
         rm_cfg = self.config.desktop.reduce_motion
         char_cfg = self.config.desktop.character
@@ -148,6 +170,7 @@ class DesktopController:
             memory_manager=self.memory_manager,
             task_service=self.task_service,
             briefing_service=self.briefing_service,
+            tool_runner=self.tool_runner,
             user_config_path=self._user_config_path,
         )
         self.character = CharacterWidget(
@@ -213,6 +236,11 @@ class DesktopController:
             self.address_book.mode,
             self.address_book.frequency,
         )
+        self.panel.settings_view.set_tool_values(
+            self.config.tools.enabled_tools,
+            self.config.tools.allowed_folders,
+            self.config.tools.allowed_apps,
+        )
         self.panel.memory_view.set_memory_enabled(self.config.memory.enabled)
 
         self._quit_shortcut_char = QShortcut(QKeySequence.StandardKey.Quit, self.character)
@@ -262,6 +290,10 @@ class DesktopController:
         self.panel.stats_view.free_memory_requested.connect(self.worker.free_ollama_memory)
         self.panel.stats_view.high_memory_warning.connect(self._on_high_memory_warning)
         self.panel.settings_view.address_settings_changed.connect(self._on_address_settings_changed)
+        self.panel.settings_view.tools_settings_changed.connect(self._on_tools_settings_changed)
+        self.panel.settings_view.activity_requested.connect(self._on_activity_requested)
+        self.panel.permission_card.decision_made.connect(self.worker.resolve_tool_permission)
+        self.worker.tool_permission_requested.connect(self._on_tool_permission_requested)
         self.panel.memory_view.visibility_changed.connect(self._on_memory_visibility_changed)
         self.panel.memory_view.enabled_toggled.connect(self._on_memory_enabled_toggled)
         self.panel.memory_view.search_changed.connect(self._refresh_memory_view)
@@ -451,7 +483,7 @@ class DesktopController:
                 else CharacterState.IDLE
             )
             self._last_smalltalk_anim = target
-        elif phase in {"reminder_command", "address_command", "memory_command", "task_command", "briefing_command"}:
+        elif phase in {"reminder_command", "address_command", "memory_command", "task_command", "briefing_command", "tool_command"}:
             self._last_smalltalk_anim = (
                 CharacterState.VERY_HAPPY
                 if data.get("all_today_done")
@@ -477,6 +509,7 @@ class DesktopController:
             or data.get("memory_command")
             or data.get("task_command")
             or data.get("briefing_command")
+            or data.get("tool_command")
         ):
             # Panel wasn't fed tokens directly if we returned early in _on_worker_token
             self.panel.append_token(str(data.get("reply") or ""))
@@ -601,6 +634,11 @@ class DesktopController:
             self.address_book.names,
             self.address_book.mode,
             self.address_book.frequency,
+        )
+        self.panel.settings_view.set_tool_values(
+            self.config.tools.enabled_tools,
+            self.config.tools.allowed_folders,
+            self.config.tools.allowed_apps,
         )
 
     def _refresh_memory_view(self, query: str = "") -> None:
@@ -795,6 +833,47 @@ class DesktopController:
             save_briefing_config(self._user_config_path, city=city)
         self.worker.request_briefing(True)
 
+    def _on_tool_permission_requested(
+        self,
+        tool_name: str,
+        args_json: str,
+        can_always_allow: bool,
+    ) -> None:
+        self.character.set_state(CharacterState.CURIOUS)
+        self.panel.permission_card.prompt(tool_name, args_json, can_always_allow)
+
+    def _on_tool_always_allowed(self, tool_name: str) -> None:
+        if self._user_config_path is not None:
+            save_tools_config(
+                self._user_config_path,
+                always_allowed_tools=self.config.tools.always_allowed_tools,
+            )
+
+    def _on_tools_settings_changed(
+        self,
+        enabled_tools: list[str],
+        allowed_folders: list[str],
+        allowed_apps: list[str],
+    ) -> None:
+        self.config.tools.enabled_tools = list(enabled_tools)
+        self.config.tools.allowed_folders = list(allowed_folders)
+        self.config.tools.allowed_apps = list(allowed_apps)
+        if self._user_config_path is not None:
+            save_tools_config(
+                self._user_config_path,
+                enabled_tools=enabled_tools,
+                allowed_folders=allowed_folders,
+                allowed_apps=allowed_apps,
+            )
+
+    def _on_activity_requested(self) -> None:
+        entries = self.tool_audit_log.list_recent(limit=15)
+        lines = [
+            f"{e.timestamp} · {e.tool} ({e.approved_by}): {e.result[:60]}"
+            for e in entries
+        ]
+        self.panel.settings_view.set_activity_lines(lines)
+
     def _on_briefing_skipped(self) -> None:
         self.briefing_cache.skip_today()
         self.panel.show_chat()
@@ -879,6 +958,7 @@ class DesktopController:
         if self.memory_store is not None:
             self.memory_store.close()
         self.task_store.close()
+        self.tool_audit_log.close()
 
     def quit(self) -> None:
         """Quit the desktop application cleanly."""

@@ -116,6 +116,52 @@ class SettingsView(QWidget):
         self._hint_lbl.setWordWrap(True)
         self._hint_lbl.setObjectName("PanelStatus")
         layout.addWidget(self._hint_lbl)
+
+        self._tools_hdr = QLabel("Safe system tools", body)
+        self._tools_hdr.setObjectName("PanelStatus")
+        layout.addWidget(self._tools_hdr)
+
+        self._tool_checks: dict[str, QCheckBox] = {}
+        for tname in (
+            "system_info",
+            "set_timer",
+            "open_app",
+            "open_folder",
+            "open_file",
+            "volume",
+            "mute",
+            "clipboard_get",
+            "clipboard_set",
+            "screenshot_to_file",
+            "create_note_file",
+        ):
+            chk = QCheckBox(tname, body)
+            chk.toggled.connect(self._emit_tools_changed)
+            self._tool_checks[tname] = chk
+            layout.addWidget(chk)
+
+        self._folders_lbl = QLabel("Allowed folders (comma-separated)", body)
+        self._folders_edit = QLineEdit("~/Documents/Friday", body)
+        self._folders_edit.textEdited.connect(self._emit_tools_changed)
+        layout.addWidget(self._folders_lbl)
+        layout.addWidget(self._folders_edit)
+
+        self._apps_lbl = QLabel("Allowed apps (comma-separated)", body)
+        self._apps_edit = QLineEdit("", body)
+        self._apps_edit.setPlaceholderText("Safari, Notes, Calculator")
+        self._apps_edit.textEdited.connect(self._emit_tools_changed)
+        layout.addWidget(self._apps_lbl)
+        layout.addWidget(self._apps_edit)
+
+        self._activity_btn = QPushButton("Activity log", body)
+        self._activity_btn.clicked.connect(self.activity_requested.emit)
+        layout.addWidget(self._activity_btn)
+
+        self._activity_lbl = QLabel("", body)
+        self._activity_lbl.setWordWrap(True)
+        self._activity_lbl.hide()
+        layout.addWidget(self._activity_lbl)
+
         layout.addStretch(1)
 
         scroll.setWidget(body)
@@ -136,6 +182,37 @@ class SettingsView(QWidget):
         finally:
             self._updating_ui = False
 
+    def set_tool_values(
+        self,
+        enabled_tools: list[str],
+        allowed_folders: list[str],
+        allowed_apps: list[str],
+    ) -> None:
+        self._updating_ui = True
+        try:
+            enabled_set = set(enabled_tools)
+            for name, chk in self._tool_checks.items():
+                chk.setChecked(name in enabled_set)
+            self._folders_edit.setText(", ".join(allowed_folders))
+            self._apps_edit.setText(", ".join(allowed_apps))
+        finally:
+            self._updating_ui = False
+
+    def set_activity_lines(self, lines: list[str]) -> None:
+        if not lines:
+            self._activity_lbl.setText("No tool activity recorded yet.")
+        else:
+            self._activity_lbl.setText("\n".join(lines[:15]))
+        self._activity_lbl.show()
+
+    def _emit_tools_changed(self) -> None:
+        if self._updating_ui:
+            return
+        enabled = [name for name, chk in self._tool_checks.items() if chk.isChecked()]
+        folders = [p.strip() for p in self._folders_edit.text().split(",") if p.strip()]
+        apps = [a.strip() for a in self._apps_edit.text().split(",") if a.strip()]
+        self.tools_settings_changed.emit(enabled, folders, apps)
+
     def _emit_changed(self) -> None:
         if self._updating_ui:
             return
@@ -148,7 +225,7 @@ class SettingsView(QWidget):
         """Apply light/dark colors to labels and controls."""
         self._palette = palette
         fs = self._metrics.chip_font_size
-        for lbl in (self._names_lbl, self._mode_lbl, self._freq_lbl):
+        for lbl in (self._names_lbl, self._mode_lbl, self._freq_lbl, self._folders_lbl, self._apps_lbl):
             lbl.setStyleSheet(f"color: {palette.text}; font-size: {fs}px; font-weight: 600;")
         field_ss = (
             f"background-color: {palette.bg}; color: {palette.text}; "
@@ -157,3 +234,8 @@ class SettingsView(QWidget):
         self._names_edit.setStyleSheet(field_ss)
         self._mode_combo.setStyleSheet(field_ss)
         self._freq_combo.setStyleSheet(field_ss)
+        self._folders_edit.setStyleSheet(field_ss)
+        self._apps_edit.setStyleSheet(field_ss)
+        self._activity_lbl.setStyleSheet(f"color: {palette.text_muted}; font-size: {max(9, fs - 1)}px;")
+        for chk in self._tool_checks.values():
+            chk.setStyleSheet(f"color: {palette.text}; font-size: {fs}px;")
