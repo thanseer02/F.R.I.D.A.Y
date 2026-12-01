@@ -14,6 +14,8 @@ from friday.core.conversation import ConversationManager
 from friday.core.greetings import match_smalltalk, resolve_user_name
 from friday.core.grounding import build_grounded_messages
 from friday.core.query_rewriter import rewrite_query
+from friday.core.reminders.parser import execute_reminder_command, parse_reminder_command
+from friday.core.reminders.store import ReminderStore
 from friday.core.router import route_message
 from friday.core.stats import LastReplyMetrics
 from friday.interfaces.llm import ChatMessage, LLMBackend
@@ -29,6 +31,12 @@ class ChatEvent:
 
     type: ChatEventType
     data: dict[str, Any] = field(default_factory=dict)
+
+
+async def _run_reminder_cmd(cmd: Any, store: ReminderStore, wellness_cfg: Any) -> str:
+    import asyncio
+
+    return await asyncio.to_thread(execute_reminder_command, cmd, store, wellness_cfg)
 
 
 async def _default_page_fetcher(
@@ -61,12 +69,14 @@ class ChatEngine:
         page_fetcher: PageFetcher | None = None,
         system_prompt: str | None = None,
         logger: logging.Logger | None = None,
+        reminder_store: ReminderStore | None = None,
     ) -> None:
         self.backend = backend
         self.search_provider = search_provider
         self.config = config or AssistantConfig()
         self.fetcher = page_fetcher or _default_page_fetcher
         self.logger = logger or logging.getLogger("friday")
+        self.reminder_store = reminder_store
 
         self.persona_name = self.config.persona.name
         self._system_prompt = (
@@ -219,6 +229,29 @@ class ChatEngine:
         if not stripped:
             yield ChatEvent(type="done", data={"reply": "", "elapsed": 0.0, "tokens_per_sec": 0.0})
             return
+
+        if self.reminder_store is not None:
+            cmd = parse_reminder_command(stripped)
+            if cmd is not None:
+                confirmation = await self.reminder_store.run_off_thread(
+                    "__call__",  # placeholder replaced below
+                ) if False else await _run_reminder_cmd(cmd, self.reminder_store, self.config.wellness)
+                yield ChatEvent(
+                    type="status",
+                    data={"phase": "reminder_command", "action": cmd.action},
+                )
+                yield ChatEvent(type="token", data={"text": confirmation})
+                # Reminders NEVER enter the LLM conversation history or memory.
+                yield ChatEvent(
+                    type="done",
+                    data={
+                        "reply": confirmation,
+                        "elapsed": 0.0,
+                        "tokens_per_sec": 0.0,
+                        "reminder_command": True,
+                    },
+                )
+                return
 
         if self.config.smalltalk.enabled:
             user_name = resolve_user_name(self.config.persona.user_name)

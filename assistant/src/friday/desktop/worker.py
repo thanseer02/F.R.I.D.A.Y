@@ -13,6 +13,7 @@ from PySide6.QtCore import QThread, Signal
 
 from friday.core.chat_engine import ChatEngine, PageFetcher
 from friday.core.config import AssistantConfig
+from friday.core.reminders.store import ReminderStore
 from friday.core.stats import (
     StatsMonitor,
     collect_stats,
@@ -35,6 +36,7 @@ class ChatWorker(QThread):
     stats_sampled = Signal(object)
     tooltip_sampled = Signal(str)
     memory_freed = Signal(bool)
+    reminders_updated = Signal()
     chat_cleared = Signal()
 
     def __init__(
@@ -45,6 +47,7 @@ class ChatWorker(QThread):
         config: AssistantConfig | None = None,
         page_fetcher: PageFetcher | None = None,
         logger: logging.Logger | None = None,
+        reminder_store: ReminderStore | None = None,
         parent: Any | None = None,
     ) -> None:
         super().__init__(parent)
@@ -55,6 +58,7 @@ class ChatWorker(QThread):
             config=cfg,
             page_fetcher=page_fetcher,
             logger=logger,
+            reminder_store=reminder_store,
         )
         self._stats_monitor = StatsMonitor(
             host=self.engine.ollama_host,
@@ -195,6 +199,8 @@ class ChatWorker(QThread):
                         str(event.data.get("message") or "Ollama isn't running.")
                     )
                 elif event.type == "done":
+                    if event.data.get("reminder_command"):
+                        self.reminders_updated.emit()
                     self.turn_finished.emit({**event.data, "cancelled": False})
         except asyncio.CancelledError:
             self.turn_finished.emit({"reply": "", "cancelled": True})
