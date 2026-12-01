@@ -233,9 +233,11 @@ class ChatEngine:
         if self.reminder_store is not None:
             cmd = parse_reminder_command(stripped)
             if cmd is not None:
-                confirmation = await self.reminder_store.run_off_thread(
-                    "__call__",  # placeholder replaced below
-                ) if False else await _run_reminder_cmd(cmd, self.reminder_store, self.config.wellness)
+                confirmation = await _run_reminder_cmd(
+                    cmd,
+                    self.reminder_store,
+                    self.config.wellness,
+                )
                 yield ChatEvent(
                     type="status",
                     data={"phase": "reminder_command", "action": cmd.action},

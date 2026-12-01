@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from friday.desktop.reminders_view import RemindersView
 from friday.desktop.stats_view import StatsView
 from friday.desktop.theme import ThemePalette, build_panel_stylesheet
 from friday.platform.desktop import get_panel_window_flags
@@ -201,8 +202,12 @@ class ChatPanel(QWidget):
         )
         self.stats_view.back_requested.connect(self.show_chat)
 
+        self.reminders_view = RemindersView(palette, parent=self._root)
+        self.reminders_view.back_requested.connect(self.show_chat)
+
         self._stack.addWidget(self._chat_page)
         self._stack.addWidget(self.stats_view)
+        self._stack.addWidget(self.reminders_view)
         self._stack.setCurrentWidget(self._chat_page)
 
         self.apply_theme(palette)
@@ -211,6 +216,10 @@ class ChatPanel(QWidget):
     def show_stats(self) -> None:
         """Switch the panel to the embedded resource stats card."""
         self._stack.setCurrentWidget(self.stats_view)
+
+    def show_reminders(self) -> None:
+        """Switch the panel to the embedded wellness & reminders view."""
+        self._stack.setCurrentWidget(self.reminders_view)
 
     def show_chat(self) -> None:
         """Switch the panel back to the chat transcript view."""
@@ -226,6 +235,7 @@ class ChatPanel(QWidget):
         self._root.setStyleSheet(build_panel_stylesheet(palette))
         self._stats_btn.setIcon(_create_stats_icon(palette.accent))
         self.stats_view.apply_theme(palette)
+        self.reminders_view.apply_theme(palette)
         self._render_messages()
 
     def set_always_on_top(self, always_on_top: bool) -> None:

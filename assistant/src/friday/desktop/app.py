@@ -6,17 +6,21 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QLockFile, QTimer
+from PySide6.QtCore import QLockFile, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication
 
 from friday.core.config import AssistantConfig
 from friday.core.lifecycle import AppLifecycle
+from friday.core.reminders.store import ReminderStore
+from friday.core.reminders.tips import TipLibrary
 from friday.desktop.animator import CharacterAnimator, CharacterState
 from friday.desktop.bubble import SpeechBubble
 from friday.desktop.character import CharacterWidget
 from friday.desktop.chat_panel import ChatPanel
 from friday.desktop.greeting_controller import GreetingController
+from friday.desktop.reminder_card import ReminderCard
+from friday.desktop.reminder_controller import ReminderController
 from friday.desktop.stats_sampler import StatsSampler
 from friday.desktop.theme import resolve_theme
 from friday.desktop.tray import TrayManager
@@ -38,11 +42,17 @@ class DesktopController:
         config: AssistantConfig | None = None,
         position_file: Path | None = None,
         session_state_path: Path | None = None,
+        reminder_db_path: Path | None = None,
+        user_tips_path: Path | None = None,
     ) -> None:
         self.qt_app = qt_app
         self.config = config or AssistantConfig()
         self.palette = resolve_theme(self.config.desktop.theme, qt_app)
         self._last_smalltalk_anim: CharacterState | None = None
+        self.reminder_store = ReminderStore(
+            reminder_db_path or Path("friday_wellness.db")
+        )
+        self.tip_library = TipLibrary(user_tips_path=user_tips_path)
 
         rm_cfg = self.config.desktop.reduce_motion
         reduce_motion = (
@@ -59,6 +69,7 @@ class DesktopController:
             backend,
             search_provider=search_provider,
             config=self.config,
+            reminder_store=self.reminder_store,
         )
         self.character = CharacterWidget(
             animator=self.animator,
@@ -83,6 +94,21 @@ class DesktopController:
         self.tray = TrayManager(self.palette)
         self.stats_sampler = StatsSampler(
             interval_seconds=self.config.stats.interval_seconds,
+        )
+        self.reminder_card = ReminderCard(
+            self.palette,
+            snooze_minutes=self.config.wellness.snooze_minutes,
+            always_on_top=self.config.desktop.always_on_top,
+        )
+        self.reminder_controller = ReminderController(
+            store=self.reminder_store,
+            config=self.config,
+            tips=self.tip_library,
+            character=self.character,
+            bubble=self.bubble,
+            card=self.reminder_card,
+            reminders_view=self.panel.reminders_view,
+            tray=self.tray,
         )
         self.greeting_controller = GreetingController(
             config=self.config,
@@ -111,6 +137,9 @@ class DesktopController:
         self.character.hover_started.connect(self.worker.request_tooltip_sample)
         self.character.new_chat_requested.connect(self.new_chat)
         self.character.show_stats_requested.connect(self.open_stats)
+        self.character.show_reminders_requested.connect(self.open_reminders)
+        self.character.water_log_requested.connect(self.reminder_controller.log_water_glass)
+        self.character.pause_reminders_requested.connect(self._on_pause_reminders)
         self.character.search_toggled.connect(self.worker.set_web_search_enabled)
         self.character.always_on_top_toggled.connect(self._on_always_on_top_changed)
         self.character.hide_requested.connect(self.hide_all)
@@ -137,6 +166,10 @@ class DesktopController:
         self.worker.status_snapshot.connect(self._on_status_snapshot)
         self.worker.stats_sampled.connect(self.panel.stats_view.update_snapshot)
         self.worker.tooltip_sampled.connect(self.character.setToolTip)
+        self.worker.reminders_updated.connect(self.reminder_controller.check_and_arm)
+
+        # App wake/active check for missed reminders after sleep
+        self.qt_app.applicationStateChanged.connect(self._on_app_state_changed)
 
         # Tray
         self.tray.toggle_requested.connect(self.toggle_visibility)
@@ -148,6 +181,7 @@ class DesktopController:
         self.worker.start()
         self.character.show()
         self.tray.show()
+        self.reminder_controller.start()
         self.greeting_controller.schedule_startup_greeting()
         self.worker.check_status()
 
@@ -171,6 +205,27 @@ class DesktopController:
         self.panel.show_stats()
         self.panel.raise_()
 
+    def open_reminders(self) -> None:
+        """Open the chat panel directly on the wellness & reminders view."""
+        self.bubble.hide()
+        self.reminder_controller.refresh_view()
+        self.panel.anchor_near(self.character.frameGeometry())
+        self.panel.show()
+        self.panel.show_reminders()
+        self.panel.raise_()
+
+    def _on_pause_reminders(self, minutes: int) -> None:
+        if minutes == 0:
+            self.reminder_controller.resume_reminders()
+        elif minutes < 0:
+            self.reminder_controller.pause_until_tomorrow()
+        else:
+            self.reminder_controller.pause_for_hours(max(1, minutes // 60))
+
+    def _on_app_state_changed(self, state: Qt.ApplicationState) -> None:
+        if state == Qt.ApplicationState.ApplicationActive:
+            self.reminder_controller.on_system_resume_or_active()
+
     def _on_stats_visibility_changed(self, visible: bool) -> None:
         if self.config.stats.enabled:
             self.stats_sampler.set_visible(visible)
@@ -191,9 +246,10 @@ class DesktopController:
             self.character.raise_()
 
     def hide_all(self) -> None:
-        """Hide character, panel, and bubble (pauses all animations)."""
+        """Hide character, panel, bubble, and reminder card (pauses all animations)."""
         self.panel.hide()
         self.bubble.hide()
+        self.reminder_card.hide()
         self.character.hide()
 
     def new_chat(self) -> None:
@@ -205,6 +261,7 @@ class DesktopController:
     def _on_always_on_top_changed(self, on_top: bool) -> None:
         self.panel.set_always_on_top(on_top)
         self.bubble.set_always_on_top(on_top)
+        self.reminder_card.set_always_on_top(on_top)
 
     def _reanchor_popups(self) -> None:
         if self.panel.isVisible():
@@ -247,6 +304,8 @@ class DesktopController:
                 else CharacterState.IDLE
             )
             self._last_smalltalk_anim = target
+        elif phase == "reminder_command":
+            self._last_smalltalk_anim = CharacterState.HAPPY
 
     def _on_worker_token(self, token: str) -> None:
         if self._last_smalltalk_anim is not None:
@@ -260,7 +319,7 @@ class DesktopController:
 
     def _on_worker_finished(self, data: dict[str, Any]) -> None:
         cancelled = bool(data.get("cancelled", False))
-        if data.get("smalltalk"):
+        if data.get("smalltalk") or data.get("reminder_command"):
             # Panel wasn't fed tokens directly if we returned early in _on_worker_token
             self.panel.append_token(str(data.get("reply") or ""))
             reply = self.panel.finish_turn(cancelled=False)
@@ -322,6 +381,7 @@ class DesktopController:
         """Stop timers, persist session state, shut down worker, and hide tray cleanly."""
         self._typing_idle_timer.stop()
         self.stats_sampler.stop()
+        self.reminder_controller.stop()
         self.greeting_controller.stop_timers()
         self.greeting_controller.persist_state()
         self.character.set_paused(True)
@@ -354,6 +414,8 @@ def launch_desktop(config_path: Path | None = None) -> int:
 
     position_file = lifecycle.paths.data_dir / "desktop_positions.json"
     session_state_path = lifecycle.paths.data_dir / "session_state.json"
+    reminder_db_path = lifecycle.paths.data_dir / "friday_wellness.db"
+    user_tips_path = lifecycle.paths.data_dir / "user_tips.json"
     controller = DesktopController(
         qt_app=qt_app,
         backend=backend,
@@ -361,6 +423,8 @@ def launch_desktop(config_path: Path | None = None) -> int:
         config=lifecycle.config,
         position_file=position_file,
         session_state_path=session_state_path,
+        reminder_db_path=reminder_db_path,
+        user_tips_path=user_tips_path,
     )
     qt_app.aboutToQuit.connect(controller.shutdown)
     controller.start()

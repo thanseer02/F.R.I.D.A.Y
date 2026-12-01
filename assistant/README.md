@@ -178,6 +178,20 @@ enabled = true
 interval_seconds = 2
 history_samples = 60
 high_memory_percent = 90
+
+[wellness]
+enabled = true
+active_start = "09:00"
+active_end = "22:00"
+quiet_start = "22:30"
+quiet_end = "08:30"
+water_goal = 8
+jitter_minutes = 5
+snooze_minutes = 10
+os_notifications = true
+sound = false
+eye_rest = false
+daily_summary = true
 ```
 
 - `model` — Ollama model tag (default `llama3.2:3b`, suited for 8 GB RAM).
@@ -185,6 +199,7 @@ high_memory_percent = 90
 - `num_ctx` — Context window size in tokens (default `4096`).
 - `search.*` — Controls DuckDuckGo result count (`max_results`), page text limit (`page_chars`), HTTP timeout (`timeout`), and cache lifetime in seconds (`cache_ttl`).
 - `router.use_llm_fallback` — Keeps routing fast and rule-based when `false` (default).
+- `wellness.*` — Local hydration & break reminders using one single-shot timer (no LLM calls, no background service). Customize tips optionally in `<data_dir>/tips_user.json`. Right-click Friday -> **Wellness** to log water, view the 7-day chart, pause/DND, or chat commands like `"Remind me to stretch every 45 minutes"` and `"Pause reminders for 2 hours"`.
 
 ---
 
@@ -196,6 +211,7 @@ high_memory_percent = 90
 | :--- | :--- | :--- | :--- | :--- |
 | Friday CLI (`python`) | ~35–50 MB | ~50–120 MB | ~0% | Low (network/parsing) |
 | Friday Desktop (stats card closed) | ~80–130 MB (< 150 MB) | ~100–145 MB (< 150 MB) | < 1% (no idle timers) | Low (<= 30 FPS active only) |
+| Friday Desktop + Wellness (10 reminders) | ~82–132 MB (< 150 MB) | ~102–145 MB (< 150 MB) | ~0% (1 single-shot QTimer) | Low (card popup / SQLite on action) |
 | Friday Desktop (stats card open, 2s sample) | ~85–135 MB (< 150 MB) | ~105–145 MB (< 150 MB) | < 1% (1 psutil pass / 2s) | Low |
 | Ollama (`llama3.2:3b` Q4) | 0 MB (after `keep_alive`) | ~2.0–2.5 GB | ~0% | High during token generation |
 
@@ -297,7 +313,7 @@ assistant/
 ├── config/                   # Default TOML configuration shipped with Friday
 ├── src/friday/               # Main Python package source code
 │   ├── cli/                  # Typer CLI commands (`friday chat`, `friday stats`, `friday desktop`)
-│   ├── core/                 # Config, logging, registry, router, cache, stats, lifecycle
+│   ├── core/                 # Config, logging, registry, router, cache, stats, reminders, lifecycle
 │   ├── desktop/              # Native PySide6 floating character, panel, bubble, tray, animator
 │   ├── interfaces/           # Abstract plugin interfaces (LLM, Search, Tool)
 │   ├── platform/             # OS-specific paths, migration, and process helpers

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
+from datetime import datetime
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -11,6 +12,7 @@ from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
 
 from friday.core.config import AssistantConfig
+from friday.core.reminders.models import FixedTimesSchedule, Reminder
 from friday.core.session_state import load_session_state
 from friday.desktop.animator import CharacterState
 from friday.desktop.app import DesktopController
@@ -48,6 +50,7 @@ def test_desktop_offscreen_smoke_greeting_chat_turn_and_goodbye(tmp_path) -> Non
         config=AssistantConfig(),
         position_file=tmp_path / "positions.json",
         session_state_path=state_path,
+        reminder_db_path=tmp_path / "reminders.db",
     )
 
     finished_turns: list[dict] = []
@@ -104,3 +107,62 @@ def test_desktop_offscreen_smoke_greeting_chat_turn_and_goodbye(tmp_path) -> Non
         controller.shutdown()
 
     assert backend.unloaded is True
+
+
+def test_desktop_offscreen_smoke_wellness_reminder_flow(tmp_path) -> None:
+    qt_app = QApplication.instance() or QApplication([])
+    backend = SmokeFakeBackend()
+    cfg = AssistantConfig()
+    cfg.wellness.jitter_minutes = 0
+    cfg.wellness.os_notifications = False
+
+    controller = DesktopController(
+        qt_app=qt_app,
+        backend=backend,
+        config=cfg,
+        position_file=tmp_path / "positions.json",
+        session_state_path=tmp_path / "session_state.json",
+        reminder_db_path=tmp_path / "reminders.db",
+    )
+
+    clock_box = [datetime(2026, 6, 10, 9, 25)]
+    controller.reminder_controller._clock = lambda: clock_box[0]
+
+    try:
+        controller.character.show()
+        controller.reminder_store.initialize(cfg.wellness)
+        # Ensure an explicit water reminder at 09:30 is due next
+        controller.reminder_store.add_reminder(
+            Reminder(
+                id=None,
+                kind="water",
+                title="Drink a fresh glass of water",
+                schedule=FixedTimesSchedule(times=("09:30",)),
+                category="water",
+            )
+        )
+        controller.reminder_controller.start()
+        assert controller.reminder_controller.is_timer_active() is True
+        due_at = controller.reminder_controller._armed_due_at
+        assert due_at is not None
+
+        # Advance fake clock to due_at and trigger wake/due check
+        clock_box[0] = due_at
+        controller.reminder_controller.on_system_resume_or_active()
+        QCoreApplication.processEvents()
+
+        assert controller.reminder_card.isVisible() is True
+        assert controller.reminder_card._primary_btn.text() == "I drank"
+
+        # Click "I drank" -> increments water count and rearms next single-shot timer
+        controller.reminder_card._primary_btn.click()
+        QCoreApplication.processEvents()
+
+        progress = controller.reminder_store.get_water_today(clock_box[0].date(), default_goal=cfg.wellness.water_goal)
+        assert progress.glasses == 1
+        assert controller.reminder_card.isVisible() is False
+        assert controller.reminder_controller.is_timer_active() is True
+        assert controller.reminder_controller._armed_due_at is not None
+        assert controller.reminder_controller._armed_due_at > clock_box[0]
+    finally:
+        controller.shutdown()

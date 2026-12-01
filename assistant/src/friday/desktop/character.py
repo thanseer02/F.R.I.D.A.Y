@@ -35,6 +35,9 @@ class CharacterWidget(QWidget):
     hover_started = Signal()
     new_chat_requested = Signal()
     show_stats_requested = Signal()
+    show_reminders_requested = Signal()
+    water_log_requested = Signal()
+    pause_reminders_requested = Signal(int)  # minutes; -1 means until tomorrow, 0 means resume
     search_toggled = Signal(bool)
     always_on_top_toggled = Signal(bool)
     hide_requested = Signal()
@@ -474,6 +477,15 @@ class CharacterWidget(QWidget):
         menu = QMenu(self)
         new_action = menu.addAction("New chat")
         stats_action = menu.addAction("Show stats")
+
+        wellness_menu = menu.addMenu("Wellness")
+        water_action = wellness_menu.addAction("Water log (+1 glass)")
+        reminders_action = wellness_menu.addAction("Reminders")
+        wellness_menu.addSeparator()
+        pause_1h_action = wellness_menu.addAction("Pause reminders for 1 hour")
+        pause_tomorrow_action = wellness_menu.addAction("Pause reminders until tomorrow")
+        resume_rem_action = wellness_menu.addAction("Resume reminders")
+
         search_action = menu.addAction("Search on/off")
         search_action.setCheckable(True)
         search_action.setChecked(self._web_search_enabled)
@@ -491,6 +503,16 @@ class CharacterWidget(QWidget):
             self.new_chat_requested.emit()
         elif chosen == stats_action:
             self.show_stats_requested.emit()
+        elif chosen == water_action:
+            self.water_log_requested.emit()
+        elif chosen == reminders_action:
+            self.show_reminders_requested.emit()
+        elif chosen == pause_1h_action:
+            self.pause_reminders_requested.emit(60)
+        elif chosen == pause_tomorrow_action:
+            self.pause_reminders_requested.emit(-1)
+        elif chosen == resume_rem_action:
+            self.pause_reminders_requested.emit(0)
         elif chosen == search_action:
             self._web_search_enabled = search_action.isChecked()
             self.search_toggled.emit(self._web_search_enabled)
