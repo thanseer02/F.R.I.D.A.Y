@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 
 from friday.desktop.character.props import PropRenderer
 
-VALID_FINGER_POSES = frozenset({"open", "fist", "point"})
+VALID_FINGER_POSES = frozenset({"open", "fist", "point", "thumbs_up"})
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -79,6 +79,10 @@ def _build_mitten_path(size: float, pose: str) -> QPainterPath:
         p.addRoundedRect(QRectF(-s * 0.36, -s * 0.20, s * 0.72, s * 0.68), s * 0.30, s * 0.30)
         p.addRoundedRect(QRectF(-s * 0.16, -s * 0.72, s * 0.32, s * 0.62), s * 0.16, s * 0.16)
         p.addRoundedRect(QRectF(-s * 0.50, -s * 0.06, s * 0.26, s * 0.30), s * 0.12, s * 0.12)
+    elif pose == "thumbs_up":
+        # Closed fist + raised upright thumb
+        p.addRoundedRect(QRectF(-s * 0.40, -s * 0.24, s * 0.80, s * 0.68), s * 0.32, s * 0.32)
+        p.addRoundedRect(QRectF(-s * 0.22, -s * 0.78, s * 0.34, s * 0.60), s * 0.16, s * 0.16)
     else:
         # Open rounded mitten with expressive side thumb
         p.addRoundedRect(QRectF(-s * 0.40, -s * 0.48, s * 0.80, s * 0.96), s * 0.38, s * 0.38)

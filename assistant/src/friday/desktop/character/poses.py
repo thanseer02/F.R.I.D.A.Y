@@ -530,6 +530,20 @@ POSES: dict[str, Pose] = {
         left_hand=_left_rest(),
         right_hand=HandParams(0.88, 0.22, 0.96, 0.04, "fist", -8.0, held_item="coffee_cup"),
     ),
+    "task_done": Pose(
+        name="task_done",
+        face=FaceParams(
+            eye_open=0.90,
+            eye_shape="happy_arc",
+            brow_height=0.30,
+            mouth_curve=0.82,
+            cheek_blush=0.55,
+        ),
+        left_hand=_left_rest(hy=0.26, pose="open", rot=16.0),
+        right_hand=HandParams(0.88, 0.20, 1.08, -0.14, "thumbs_up", -6.0),
+        body_offset_y=-0.05,
+        floating_prop="sparkle",
+    ),
 }
 
 

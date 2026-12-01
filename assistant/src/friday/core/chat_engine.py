@@ -27,6 +27,8 @@ from friday.core.reminders.parser import execute_reminder_command, parse_reminde
 from friday.core.reminders.store import ReminderStore
 from friday.core.router import route_message
 from friday.core.stats import LastReplyMetrics
+from friday.core.tasks.parser import parse_note_summarize_request, parse_task_note_command
+from friday.core.tasks.service import TaskService
 from friday.interfaces.llm import ChatMessage, LLMBackend
 from friday.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
 
@@ -84,6 +86,8 @@ class ChatEngine:
         on_address_changed: Callable[[], None] | None = None,
         memory_manager: MemoryManager | None = None,
         on_memory_changed: Callable[[], None] | None = None,
+        task_service: TaskService | None = None,
+        on_tasks_changed: Callable[[], None] | None = None,
     ) -> None:
         self.backend = backend
         self.search_provider = search_provider
@@ -95,6 +99,8 @@ class ChatEngine:
         self._on_address_changed = on_address_changed
         self.memory_manager = memory_manager
         self._on_memory_changed = on_memory_changed
+        self.task_service = task_service
+        self._on_tasks_changed = on_tasks_changed
         self._session_started_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         self.address_book = address_book or AddressBook(
             names=self.config.persona.resolved_address_names(),
@@ -382,6 +388,39 @@ class ChatEngine:
                 )
                 return
 
+        if self.task_service is not None and self.config.tasks.enabled:
+            task_cmd = parse_task_note_command(stripped, now=self.task_service._clock())
+            if task_cmd is not None:
+                import asyncio
+
+                reply, task_meta = await asyncio.to_thread(
+                    self.task_service.execute_command,
+                    task_cmd,
+                    address_book=self.address_book,
+                )
+                self._notify_address_changed()
+                if (
+                    (task_meta.get("tasks_modified") or task_meta.get("notes_modified"))
+                    and self._on_tasks_changed is not None
+                ):
+                    self._on_tasks_changed()
+                yield ChatEvent(
+                    type="status",
+                    data={"phase": "task_command", **task_meta},
+                )
+                yield ChatEvent(type="token", data={"text": reply})
+                yield ChatEvent(
+                    type="done",
+                    data={
+                        "reply": reply,
+                        "elapsed": 0.0,
+                        "tokens_per_sec": 0.0,
+                        "task_command": True,
+                        **task_meta,
+                    },
+                )
+                return
+
         if self.config.smalltalk.enabled:
             st_match = match_smalltalk(
                 stripped,
@@ -410,6 +449,51 @@ class ChatEngine:
                         "smalltalk": True,
                     },
                 )
+                return
+
+        if self.task_service is not None and self.config.tasks.enabled:
+            note_topic = parse_note_summarize_request(stripped)
+            if note_topic is not None:
+                import asyncio
+
+                matched_notes = await asyncio.to_thread(
+                    self.task_service.store.search_notes if note_topic else self.task_service.store.list_notes,
+                    note_topic,
+                ) if note_topic else await asyncio.to_thread(self.task_service.store.list_notes)
+                if not matched_notes:
+                    empty_msg = (
+                        f"You don't have any saved notes matching '{note_topic}'."
+                        if note_topic
+                        else "You don't have any saved notes yet."
+                    )
+                    yield ChatEvent(type="status", data={"phase": "task_command", "action": "summarize_notes"})
+                    yield ChatEvent(type="token", data={"text": empty_msg})
+                    yield ChatEvent(
+                        type="done",
+                        data={
+                            "reply": empty_msg,
+                            "elapsed": 0.0,
+                            "tokens_per_sec": 0.0,
+                            "task_command": True,
+                        },
+                    )
+                    return
+                note_lines = "\n".join(
+                    f"- {n.title}: {n.body}".strip() for n in matched_notes[:15]
+                )
+                sum_messages = [
+                    ChatMessage(
+                        role="system",
+                        content=(
+                            f"{self._system_prompt}\n\n"
+                            "Summarize only the following user notes requested in this turn:\n"
+                            f"{note_lines}"
+                        ),
+                    ),
+                    ChatMessage(role="user", content=stripped),
+                ]
+                async for event in self._stream_answer(sum_messages, stripped):
+                    yield event
                 return
 
         if not web_search or self.search_provider is None:

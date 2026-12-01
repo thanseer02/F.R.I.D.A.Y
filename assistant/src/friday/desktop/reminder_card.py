@@ -142,6 +142,9 @@ class ReminderCard(QWidget):
         self._current_reminder_id = reminder.id
         self._title_lbl.setText(message)
         self._tip_lbl.setText(tip)
+        self._tip_lbl.setVisible(bool(tip.strip()))
+        is_task = reminder.kind == "task"
+        self._progress_lbl.setVisible(not is_task)
         self._progress_lbl.setText(f"Water today: {water.glasses} of {water.goal} glasses")
 
         is_water = reminder.kind == "water" or reminder.kind == "summary"

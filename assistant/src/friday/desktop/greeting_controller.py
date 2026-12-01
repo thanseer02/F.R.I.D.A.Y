@@ -34,6 +34,7 @@ class GreetingController(QObject):
         bubble: SpeechBubble,
         session_state_path: Path,
         address_book: AddressBook | None = None,
+        task_summary_fn: Callable[[datetime], int] | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -42,6 +43,7 @@ class GreetingController(QObject):
         self._panel = panel
         self._bubble = bubble
         self._state_path = session_state_path
+        self._task_summary_fn = task_summary_fn
         self._state: SessionState = load_session_state(session_state_path)
         self._address_book = address_book or AddressBook(
             names=config.persona.resolved_address_names(),
@@ -80,8 +82,9 @@ class GreetingController(QObject):
         ):
             return None
 
+        now_dt = now or datetime.now()
         greeting = startup_greeting(
-            now=now or datetime.now(),
+            now=now_dt,
             last_seen=self._state.last_seen,
             first_run=self._state.first_run,
             last_variant=self._state.last_greeting_variant,
@@ -91,6 +94,22 @@ class GreetingController(QObject):
             address_book=self._address_book,
         )
         self._last_variant_id = greeting.variant_id
+
+        display_text = greeting.text
+        suggestions = list(greeting.suggestions)
+        task_chip_label: str | None = None
+        if self._config.tasks.enabled and self._task_summary_fn is not None:
+            try:
+                due_count = int(self._task_summary_fn(now_dt))
+            except Exception:
+                due_count = 0
+            if due_count > 0:
+                noun = "task" if due_count == 1 else "tasks"
+                task_line = self._address_book.format(f"You have {due_count} {noun} today, {{name}}.")
+                display_text = f"{display_text} {task_line}".strip()
+                task_chip_label = f"Tasks ({due_count})"
+                suggestions = [task_chip_label, *suggestions]
+
         self.persist_address_state()
 
         pose_name = (
@@ -100,11 +119,11 @@ class GreetingController(QObject):
         )
         self._character.set_state(CharacterState.WAVE, pose_name=pose_name)
         self._bubble.show_message(
-            greeting.text,
+            display_text,
             self._character.frameGeometry(),
             duration_ms=self._config.greetings.bubble_seconds * 1000,
         )
-        self._panel.show_greeting(greeting.text, greeting.suggestions)
+        self._panel.show_greeting(display_text, suggestions, task_chip_label=task_chip_label)
         return greeting
 
     def persist_address_state(self) -> None:

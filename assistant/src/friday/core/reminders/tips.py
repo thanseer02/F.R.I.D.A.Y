@@ -46,6 +46,11 @@ REMINDER_MESSAGES: dict[str, list[str]] = {
     "summary": [
         "Daily water check-in, {name}: here is how today's log looks.",
     ],
+    "task": [
+        "Task due, {name}: {title}",
+        "Gentle reminder, {name} — '{title}' is due now.",
+        "Task reminder: {title}",
+    ],
     "custom": [
         "Reminder for you, {name}: {title}",
         "Reminder: {title}",

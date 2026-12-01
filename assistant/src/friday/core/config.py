@@ -302,6 +302,14 @@ class MemorySection(BaseModel):
     min_score: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
+class TasksSection(BaseModel):
+    """Local SQLite tasks and notes configuration."""
+
+    enabled: bool = True
+    default_list: str = "Inbox"
+    remind_before_minutes: int = Field(default=0, ge=0, le=1440)
+
+
 class AssistantConfig(BaseModel):
     """Validated root configuration model."""
 
@@ -317,6 +325,7 @@ class AssistantConfig(BaseModel):
     stats: StatsSection = Field(default_factory=StatsSection)
     wellness: WellnessSection = Field(default_factory=WellnessSection)
     memory: MemorySection = Field(default_factory=MemorySection)
+    tasks: TasksSection = Field(default_factory=TasksSection)
 
 
 def build_system_prompt(persona_name: str) -> str:

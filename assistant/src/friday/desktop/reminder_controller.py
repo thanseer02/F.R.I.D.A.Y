@@ -39,6 +39,8 @@ class ReminderController(QObject):
     """Manages SQLite-backed wellness reminders with a single single-shot QTimer."""
 
     timer_armed = Signal(str)
+    task_reminder_done = Signal(int)
+    task_reminder_snoozed = Signal(int, int)
 
     def __init__(
         self,
@@ -236,7 +238,7 @@ class ReminderController(QObject):
         )
         if self._on_address_changed is not None:
             self._on_address_changed()
-        tip = self.tips.next_tip(reminder.category)
+        tip = "Task due" if reminder.kind == "task" else self.tips.next_tip(reminder.category)
         water = self.store.get_water_today(
             now.date(),
             default_goal=self.config.wellness.water_goal,
@@ -312,6 +314,7 @@ class ReminderController(QObject):
         self.store.log_event(reminder_id, "done", timestamp=now)
         self._reset_skips(reminder_id)
         self.character.set_state(CharacterState.HAPPY)
+        self.task_reminder_done.emit(reminder_id)
         self.check_and_arm()
 
     def on_snooze(self, reminder_id: int) -> None:
@@ -323,6 +326,7 @@ class ReminderController(QObject):
                 self.store.update_reminder(rem)
                 break
         self.store.log_event(reminder_id, "snoozed", timestamp=now)
+        self.task_reminder_snoozed.emit(reminder_id, self.config.wellness.snooze_minutes)
         self.check_and_arm()
 
     def on_skip(self, reminder_id: int) -> None:
