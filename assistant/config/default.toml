@@ -131,3 +131,11 @@ min_score = 0.3
 enabled = true
 default_list = "Inbox"
 remind_before_minutes = 0
+
+[briefing]
+enabled = true
+city = ""
+units = "metric"
+news_topics = ["technology", "world"]
+use_llm_polish = false
+auto_show = false

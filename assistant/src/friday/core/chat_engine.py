@@ -15,6 +15,7 @@ from friday.core.address import (
     execute_address_command,
     parse_address_command,
 )
+from friday.core.briefing.builder import BriefingService, parse_briefing_command
 from friday.core.cache import SearchCache
 from friday.core.config import AssistantConfig, build_system_prompt
 from friday.core.conversation import ConversationManager
@@ -88,6 +89,7 @@ class ChatEngine:
         on_memory_changed: Callable[[], None] | None = None,
         task_service: TaskService | None = None,
         on_tasks_changed: Callable[[], None] | None = None,
+        briefing_service: BriefingService | None = None,
     ) -> None:
         self.backend = backend
         self.search_provider = search_provider
@@ -101,6 +103,7 @@ class ChatEngine:
         self._on_memory_changed = on_memory_changed
         self.task_service = task_service
         self._on_tasks_changed = on_tasks_changed
+        self.briefing_service = briefing_service
         self._session_started_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         self.address_book = address_book or AddressBook(
             names=self.config.persona.resolved_address_names(),
@@ -417,6 +420,28 @@ class ChatEngine:
                         "tokens_per_sec": 0.0,
                         "task_command": True,
                         **task_meta,
+                    },
+                )
+                return
+
+        if self.briefing_service is not None and self.config.briefing.enabled:
+            b_cmd = parse_briefing_command(stripped)
+            if b_cmd is not None:
+                reply, b_meta = await self.briefing_service.handle_chat_command(b_cmd)
+                self._notify_address_changed()
+                yield ChatEvent(
+                    type="status",
+                    data={"phase": "briefing_command", **b_meta},
+                )
+                yield ChatEvent(type="token", data={"text": reply})
+                yield ChatEvent(
+                    type="done",
+                    data={
+                        "reply": reply,
+                        "elapsed": 0.0,
+                        "tokens_per_sec": 0.0,
+                        "briefing_command": True,
+                        **b_meta,
                     },
                 )
                 return

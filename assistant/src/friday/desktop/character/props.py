@@ -18,6 +18,9 @@ PROP_NAMES: tuple[str, ...] = (
     "question_mark",
     "light_bulb",
     "coffee_cup",
+    "sun",
+    "sunglasses",
+    "umbrella",
 )
 
 
@@ -149,6 +152,39 @@ class PropRenderer:
         steam.quadTo(0.0, -s * 0.48, s * 0.18, -s * 0.62)
         self._secondary["coffee_cup"] = steam
 
+        # 11. sun (golden disc + rays)
+        sun_disc = QPainterPath()
+        sun_disc.addEllipse(QRectF(-s * 0.32, -s * 0.32, s * 0.64, s * 0.64))
+        self._paths["sun"] = sun_disc
+        sun_rays = QPainterPath()
+        for idx in range(8):
+            ang = math.radians(idx * 45)
+            sun_rays.moveTo(math.cos(ang) * s * 0.44, math.sin(ang) * s * 0.44)
+            sun_rays.lineTo(math.cos(ang) * s * 0.66, math.sin(ang) * s * 0.66)
+        self._secondary["sun"] = sun_rays
+
+        # 12. sunglasses (two rounded dark lenses + bridge)
+        sg = QPainterPath()
+        sg.addRoundedRect(QRectF(-s * 0.56, -s * 0.20, s * 0.46, s * 0.34), s * 0.12, s * 0.12)
+        sg.addRoundedRect(QRectF(s * 0.10, -s * 0.20, s * 0.46, s * 0.34), s * 0.12, s * 0.12)
+        self._paths["sunglasses"] = sg
+        sg_bridge = QPainterPath()
+        sg_bridge.moveTo(-s * 0.10, -s * 0.06)
+        sg_bridge.lineTo(s * 0.10, -s * 0.06)
+        self._secondary["sunglasses"] = sg_bridge
+
+        # 13. umbrella (dome canopy + J-handle)
+        umb = QPainterPath()
+        umb.moveTo(-s * 0.62, 0.0)
+        umb.quadTo(0.0, -s * 0.78, s * 0.62, 0.0)
+        umb.closeSubpath()
+        self._paths["umbrella"] = umb
+        umb_handle = QPainterPath()
+        umb_handle.moveTo(0.0, 0.0)
+        umb_handle.lineTo(0.0, s * 0.52)
+        umb_handle.quadTo(s * 0.14, s * 0.68, s * 0.24, s * 0.50)
+        self._secondary["umbrella"] = umb_handle
+
     def draw(self, painter: QPainter, name: str, pos: QPointF, *, scale: float = 1.0) -> None:
         """Draw cached prop ``name`` centered at ``pos`` without creating Qt objects."""
         path = self._paths.get(name)
@@ -207,5 +243,24 @@ class PropRenderer:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(self._thin_pen)
             painter.drawPath(self._secondary["coffee_cup"])
+        elif name == "sun":
+            painter.setBrush(self._gold)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawPath(path)
+            painter.setPen(QPen(self._gold, max(1.4, self._unit * 0.12), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawPath(self._secondary["sun"])
+        elif name == "sunglasses":
+            painter.setBrush(self._text_pen.color())
+            painter.setPen(self._thin_pen)
+            painter.drawPath(path)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(self._secondary["sunglasses"])
+        elif name == "umbrella":
+            painter.setBrush(self._water_blue)
+            painter.setPen(self._thin_pen)
+            painter.drawPath(path)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(self._text_pen)
+            painter.drawPath(self._secondary["umbrella"])
 
         painter.restore()

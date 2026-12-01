@@ -544,6 +544,31 @@ POSES: dict[str, Pose] = {
         body_offset_y=-0.05,
         floating_prop="sparkle",
     ),
+    "sunny": Pose(
+        name="sunny",
+        face=FaceParams(
+            eye_open=0.90,
+            eye_shape="happy_arc",
+            brow_height=0.25,
+            mouth_curve=0.78,
+            cheek_blush=0.40,
+        ),
+        left_hand=_left_rest(),
+        right_hand=HandParams(0.88, 0.22, 1.04, 0.0, "fist", -8.0, held_item="sunglasses"),
+        body_offset_y=-0.04,
+        floating_prop="sun",
+    ),
+    "rain": Pose(
+        name="rain",
+        face=FaceParams(
+            eye_open=0.95,
+            eye_shape="round",
+            brow_height=0.10,
+            mouth_curve=0.40,
+        ),
+        left_hand=_left_rest(),
+        right_hand=HandParams(0.88, 0.20, 1.04, -0.06, "fist", -8.0, held_item="umbrella"),
+    ),
 }
 
 
@@ -584,6 +609,8 @@ _STATE_TO_POSE_NAME: dict[str, str] = {
     "wind_down": "wind_down",
     "wind-down": "wind_down",
     "summary": "happy",
+    "sunny": "sunny",
+    "rain": "rain",
     "custom": "happy",
 }
 

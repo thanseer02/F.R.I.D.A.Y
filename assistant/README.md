@@ -231,6 +231,11 @@ max_retrieved = 3
 token_budget = 250
 extract_on_exit = true
 min_score = 0.3
+
+[tasks]
+enabled = true
+default_list = "Inbox"
+remind_before_minutes = 0
 ```
 
 - `model` — Ollama model tag (default `llama3.2:3b`, suited for 8 GB RAM).
@@ -240,6 +245,7 @@ min_score = 0.3
 - `router.use_llm_fallback` — Keeps routing fast and rule-based when `false` (default).
 - `wellness.*` — Local hydration & break reminders using one single-shot timer (no LLM calls, no background service). Customize tips optionally in `<data_dir>/tips_user.json`. Right-click Friday -> **Wellness** to log water, view the 7-day chart, pause/DND, or chat commands like `"Remind me to stretch every 45 minutes"` and `"Pause reminders for 2 hours"`.
 - `memory.*` — Local SQLite + FTS5 long-term memory stored in `<data_dir>/friday_memory.db` (zero embeddings, zero background service). Explicit commands (`"remember that ..."`, `"forget ..."`, `"what do you remember about me?"`) are rule-based with no LLM call; exit extraction runs one JSON extraction pass when a non-trivial session exits; secrets (passwords, API keys, card numbers, IDs) are blocked and unsolicited health/financial details are filtered out. Click the bookmark **Memory** icon or right-click panel -> **Memory** to search, add, edit, export JSON, toggle, or delete all memories.
+- `tasks.*` — Local SQLite tasks and FTS5-indexed notes stored in `<data_dir>/friday_tasks.db` (`default_list = "Inbox"`, `remind_before_minutes = 0`). Natural rule-based chat commands (`"add milk to my list"`, `"todo: call the bank tomorrow 5 pm"`, `"note: ... #tag"`, `"show my tasks"`, `"what's due today"`, `"mark 3 done"`, `"delete task 2"`, `"search notes for bank"`) require zero LLM calls, due tasks schedule via the existing single reminders scheduler (no second timer), and notes only enter the LLM prompt when explicitly asked (`"summarize my notes about X"`). Use the checklist icon or greeting chip to manage, check off, snooze, search, or export Markdown/JSON.
 
 ---
 
@@ -254,6 +260,7 @@ min_score = 0.3
 | Friday Desktop (Character-2 + Compact Panel 300x380 / Mini 300x48) | ~79–130 MB (< 150 MB) | ~98–142 MB (< 150 MB) | < 1% (single-shot blink/glance/sleep only) | < 8% of 1 core (<= 30 FPS active gestures) |
 | Friday Desktop + Wellness (10 reminders) | ~82–132 MB (< 150 MB) | ~102–145 MB (< 150 MB) | ~0% (1 single-shot QTimer) | Low (card popup / SQLite on action) |
 | Friday Desktop + Memory (10,000 SQLite FTS5 rows) | ~82–132 MB (2.21 MB DB) | ~102–145 MB | ~0% (closed until queried) | 0.17 ms median FTS5 query |
+| Friday Desktop + Tasks/Notes (500 tasks + 200 notes) | 158.8 MB RSS offscreen Qt (132.0 KB DB) | ~160 MB | 0.01% (single scheduler timer) | 1.21 ms SQLite + FTS5 query |
 | Friday Desktop (stats card open, 2s sample) | ~85–135 MB (< 150 MB) | ~105–145 MB (< 150 MB) | < 1% (1 psutil pass / 2s) | Low |
 | Ollama (`llama3.2:3b` Q4) | 0 MB (after `keep_alive`) | ~2.0–2.5 GB | ~0% | High during token generation |
 

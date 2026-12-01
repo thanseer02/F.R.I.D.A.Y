@@ -84,6 +84,38 @@ class DDGSearchProvider(SearchProvider):
         assert last_exc is not None
         raise SearchError(f"{type(last_exc).__name__}: {last_exc}") from last_exc
 
+    def _news_sync(self, query: str, limit: int) -> list[SearchResult]:
+        from ddgs import DDGS
+
+        raw_results = DDGS().news(query, max_results=limit)
+        results: list[SearchResult] = []
+        for item in raw_results or ():
+            title = str(item.get("title") or "").strip()
+            url = str(item.get("url") or item.get("href") or "").strip()
+            source = str(item.get("source") or "").strip()
+            if url or title:
+                results.append(
+                    SearchResult(
+                        title=title or url,
+                        url=url,
+                        snippet=source,
+                    )
+                )
+        return results
+
+    async def search_news(self, query: str, n: int = 5) -> list[SearchResult]:
+        """Fetch top news headlines asynchronously using `DDGS().news`."""
+        limit = max(1, min(n, 10))
+        try:
+            return await asyncio.to_thread(self._news_sync, query, limit)
+        except Exception as exc:
+            self._logger.error(
+                "DuckDuckGo news failed (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
+            raise SearchError(f"{type(exc).__name__}: {exc}") from exc
+
 
 def create_ddg_provider(**kwargs: Any) -> DDGSearchProvider:
     """Factory entry point referenced by TOML search configuration."""

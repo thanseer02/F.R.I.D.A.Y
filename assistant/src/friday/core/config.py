@@ -310,6 +310,25 @@ class TasksSection(BaseModel):
     remind_before_minutes: int = Field(default=0, ge=0, le=1440)
 
 
+class BriefingSection(BaseModel):
+    """On-demand daily briefing settings (no background fetching)."""
+
+    enabled: bool = True
+    city: str = ""
+    units: str = "metric"
+    news_topics: list[str] = Field(default_factory=lambda: ["technology", "world"])
+    use_llm_polish: bool = False
+    auto_show: bool = False
+
+    @field_validator("units")
+    @classmethod
+    def validate_units(cls, value: str) -> str:
+        clean = value.strip().lower()
+        if clean not in {"metric", "imperial"}:
+            raise ValueError("briefing.units must be 'metric' or 'imperial'.")
+        return clean
+
+
 class AssistantConfig(BaseModel):
     """Validated root configuration model."""
 
@@ -326,6 +345,7 @@ class AssistantConfig(BaseModel):
     wellness: WellnessSection = Field(default_factory=WellnessSection)
     memory: MemorySection = Field(default_factory=MemorySection)
     tasks: TasksSection = Field(default_factory=TasksSection)
+    briefing: BriefingSection = Field(default_factory=BriefingSection)
 
 
 def build_system_prompt(persona_name: str) -> str:
@@ -507,3 +527,20 @@ def save_memory_config(user_config_path: Path, *, enabled: bool) -> None:
         "memory",
         {"enabled": "true" if enabled else "false"},
     )
+
+
+def save_briefing_config(
+    user_config_path: Path,
+    *,
+    city: str | None = None,
+    units: str | None = None,
+) -> None:
+    """Persist ``[briefing]`` city/units into user TOML config safely."""
+    updates: dict[str, str] = {}
+    if city is not None:
+        updates["city"] = json.dumps(" ".join(city.strip().split()), ensure_ascii=False)
+    if units is not None:
+        norm = "imperial" if units.strip().lower() == "imperial" else "metric"
+        updates["units"] = json.dumps(norm)
+    if updates:
+        _update_toml_section(user_config_path, "briefing", updates)
