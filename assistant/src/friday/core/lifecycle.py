@@ -11,6 +11,7 @@ from friday.core.events import Event, EventBus
 from friday.core.logger import create_logger
 from friday.core.registry import PluginRegistry
 from friday.interfaces.llm import LLMBackend
+from friday.interfaces.memory import MemoryStore
 from friday.interfaces.search import SearchProvider
 from friday.platform.paths import AppPaths, get_app_paths, migrate_legacy_app_data
 
@@ -63,6 +64,13 @@ class AppLifecycle:
             kwargs = entry.model_dump(exclude={"factory"})
             self.registry.register_plugin("search", name, entry.factory, kwargs=kwargs)
 
+        self.registry.register_plugin(
+            "memory",
+            "sqlite",
+            "friday.plugins.memory.sqlite_store:create_sqlite_memory_store",
+            kwargs={"db_path": self.paths.data_dir / "friday_memory.db"},
+        )
+
     async def startup(self) -> None:
         """Register configured plugins and emit startup event."""
         if self._started:
@@ -93,6 +101,13 @@ class AppLifecycle:
                 f"Registered plugin 'search:{active_name}' does not implement SearchProvider."
             )
         return provider
+
+    def get_memory_store(self) -> MemoryStore:
+        """Lazily resolve the SQLite FTS5 memory store plugin."""
+        store = self.registry.get_plugin("memory", "sqlite")
+        if not isinstance(store, MemoryStore):
+            raise TypeError("Registered plugin 'memory:sqlite' does not implement MemoryStore.")
+        return store
 
     def get_idle_timeout_seconds(self) -> float | None:
         """Return configured keep_alive idle timeout in seconds for active LLM."""

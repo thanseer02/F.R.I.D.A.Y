@@ -15,6 +15,7 @@ from PySide6.QtCore import QThread, Signal
 from friday.core.address import AddressBook
 from friday.core.chat_engine import ChatEngine, PageFetcher
 from friday.core.config import AssistantConfig
+from friday.core.memory_manager import MemoryManager
 from friday.core.reminders.store import ReminderStore
 from friday.core.stats import (
     StatsMonitor,
@@ -40,6 +41,7 @@ class ChatWorker(QThread):
     memory_freed = Signal(bool)
     reminders_updated = Signal()
     address_changed = Signal()
+    memories_updated = Signal()
     chat_cleared = Signal()
 
     def __init__(
@@ -52,6 +54,7 @@ class ChatWorker(QThread):
         logger: logging.Logger | None = None,
         reminder_store: ReminderStore | None = None,
         address_book: AddressBook | None = None,
+        memory_manager: MemoryManager | None = None,
         user_config_path: Path | None = None,
         parent: Any | None = None,
     ) -> None:
@@ -65,8 +68,10 @@ class ChatWorker(QThread):
             logger=logger,
             reminder_store=reminder_store,
             address_book=address_book,
+            memory_manager=memory_manager,
             user_config_path=user_config_path,
             on_address_changed=self.address_changed.emit,
+            on_memory_changed=self.memories_updated.emit,
         )
         self._stats_monitor = StatsMonitor(
             host=self.engine.ollama_host,
@@ -209,6 +214,8 @@ class ChatWorker(QThread):
                 elif event.type == "done":
                     if event.data.get("reminder_command"):
                         self.reminders_updated.emit()
+                    if event.data.get("memory_command"):
+                        self.memories_updated.emit()
                     self.turn_finished.emit({**event.data, "cancelled": False})
         except asyncio.CancelledError:
             self.turn_finished.emit({"reply": "", "cancelled": True})
@@ -222,8 +229,11 @@ class ChatWorker(QThread):
                 self._active_task = None
 
     def shutdown(self) -> None:
-        """Stop any active turn, unload backend, and cleanly exit the QThread."""
+        """Extract session memories, stop active turn, unload backend, and close DB."""
         if self._loop is None or self._loop.is_closed():
+            if self.engine.memory_manager is not None and self.engine.memory_manager.store is not None:
+                with contextlib.suppress(Exception):
+                    self.engine.memory_manager.store.close()
             return
 
         async def _teardown() -> None:
@@ -232,10 +242,15 @@ class ChatWorker(QThread):
                 with contextlib.suppress(asyncio.CancelledError):
                     await self._active_task
             with contextlib.suppress(Exception):
+                await self.engine.extract_session_memories()
+            with contextlib.suppress(Exception):
                 await self.engine.backend.unload()
 
         fut = asyncio.run_coroutine_threadsafe(_teardown(), self._loop)
         with contextlib.suppress(Exception):
-            fut.result(timeout=3.0)
+            fut.result(timeout=4.0)
         self._loop.call_soon_threadsafe(self._loop.stop)
         self.wait(3000)
+        if self.engine.memory_manager is not None and self.engine.memory_manager.store is not None:
+            with contextlib.suppress(Exception):
+                self.engine.memory_manager.store.close()

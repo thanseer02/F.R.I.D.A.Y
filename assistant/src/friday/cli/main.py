@@ -15,6 +15,7 @@ from friday.core.cache import SearchCache
 from friday.core.chat_engine import ChatEngine, PageFetcher
 from friday.core.config import AssistantConfig, load_config
 from friday.core.lifecycle import AppLifecycle
+from friday.core.memory_manager import MemoryManager
 from friday.core.stats import ResourceStats, collect_stats, format_stats, get_process_ram_mb
 from friday.interfaces.llm import ChatMessage, LLMBackend
 from friday.interfaces.search import PageContent, SearchProvider
@@ -55,6 +56,7 @@ async def run_chat_loop(
     debug: bool = False,
     logger: logging.Logger | None = None,
     user_config_path: Optional[Path] = None,
+    memory_manager: MemoryManager | None = None,
 ) -> list[ChatMessage]:
     """Run an interactive streaming chat loop backed by ChatEngine."""
     reader = read_input or _default_input
@@ -71,6 +73,7 @@ async def run_chat_loop(
         page_fetcher=page_fetcher,
         system_prompt=system_prompt,
         logger=log,
+        memory_manager=memory_manager,
         user_config_path=user_config_path,
     )
     persona_name = engine.persona_name
@@ -151,6 +154,12 @@ async def run_chat_loop(
             if on_activity is not None:
                 on_activity()
     finally:
+        try:
+            await engine.extract_session_memories()
+        except Exception as exc:
+            log.warning("Exit memory extraction skipped (%s): %s", type(exc).__name__, exc)
+        if memory_manager is not None and memory_manager.store is not None:
+            memory_manager.store.close()
         await backend.unload()
 
     return engine.get_history()
@@ -166,6 +175,7 @@ async def _run_chat_session(config_path: Optional[Path], debug: bool) -> None:
     try:
         backend = lifecycle.get_active_llm()
         search_provider = lifecycle.get_active_search()
+        memory_mgr = MemoryManager(lifecycle.get_memory_store(), lifecycle.config.memory)
         lifecycle.touch_activity()
         await run_chat_loop(
             backend,
@@ -175,6 +185,7 @@ async def _run_chat_session(config_path: Optional[Path], debug: bool) -> None:
             debug=debug,
             logger=lifecycle.logger,
             user_config_path=config_path or lifecycle.paths.user_config_file,
+            memory_manager=memory_mgr,
         )
     finally:
         await lifecycle.shutdown()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +12,15 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication
 
 from friday.core.address import AddressBook
-from friday.core.config import AssistantConfig, save_panel_config, save_persona_config
+from friday.core.config import (
+    AssistantConfig,
+    save_memory_config,
+    save_panel_config,
+    save_persona_config,
+)
 from friday.core.greetings import format_error_message
 from friday.core.lifecycle import AppLifecycle
+from friday.core.memory_manager import MemoryManager, contains_secret
 from friday.core.reminders.store import ReminderStore
 from friday.core.reminders.tips import TipLibrary
 from friday.core.session_state import load_session_state
@@ -29,6 +36,7 @@ from friday.desktop.theme import resolve_theme
 from friday.desktop.tray import TrayManager
 from friday.desktop.worker import ChatWorker
 from friday.interfaces.llm import LLMBackend
+from friday.interfaces.memory import MemoryStore
 from friday.interfaces.search import SearchProvider
 from friday.platform.desktop import (
     configure_os_app_behavior,
@@ -53,10 +61,13 @@ class DesktopController:
         reminder_db_path: Path | None = None,
         user_tips_path: Path | None = None,
         user_config_path: Path | None = None,
+        memory_store: MemoryStore | None = None,
     ) -> None:
         self.qt_app = qt_app
         self.config = config or AssistantConfig()
         self._user_config_path = user_config_path
+        self.memory_store = memory_store
+        self.memory_manager = MemoryManager(memory_store, self.config.memory)
         self.palette = resolve_theme(self.config.desktop.theme, qt_app)
         self._last_smalltalk_anim: CharacterState | None = None
         self._last_user_text: str = ""
@@ -98,6 +109,7 @@ class DesktopController:
             config=self.config,
             reminder_store=self.reminder_store,
             address_book=self.address_book,
+            memory_manager=self.memory_manager,
             user_config_path=self._user_config_path,
         )
         self.character = CharacterWidget(
@@ -161,6 +173,7 @@ class DesktopController:
             self.address_book.mode,
             self.address_book.frequency,
         )
+        self.panel.memory_view.set_memory_enabled(self.config.memory.enabled)
 
         self._quit_shortcut_char = QShortcut(QKeySequence.StandardKey.Quit, self.character)
         self._quit_shortcut_char.activated.connect(self.request_quit)
@@ -209,6 +222,14 @@ class DesktopController:
         self.panel.stats_view.free_memory_requested.connect(self.worker.free_ollama_memory)
         self.panel.stats_view.high_memory_warning.connect(self._on_high_memory_warning)
         self.panel.settings_view.address_settings_changed.connect(self._on_address_settings_changed)
+        self.panel.memory_view.visibility_changed.connect(self._on_memory_visibility_changed)
+        self.panel.memory_view.enabled_toggled.connect(self._on_memory_enabled_toggled)
+        self.panel.memory_view.search_changed.connect(self._refresh_memory_view)
+        self.panel.memory_view.add_requested.connect(self._on_memory_add_requested)
+        self.panel.memory_view.edit_requested.connect(self._on_memory_edit_requested)
+        self.panel.memory_view.delete_requested.connect(self._on_memory_delete_requested)
+        self.panel.memory_view.clear_requested.connect(self._on_memory_clear_requested)
+        self.panel.memory_view.export_requested.connect(self._on_memory_export_requested)
 
         # Stats sampler & worker signals
         self.stats_sampler.sample_requested.connect(self.worker.request_stats_sample)
@@ -223,6 +244,7 @@ class DesktopController:
         self.worker.tooltip_sampled.connect(self.character.setToolTip)
         self.worker.reminders_updated.connect(self.reminder_controller.check_and_arm)
         self.worker.address_changed.connect(self._on_address_state_changed)
+        self.worker.memories_updated.connect(self._refresh_memory_view_if_open)
 
         # App wake/active check for missed reminders after sleep
         self.qt_app.applicationStateChanged.connect(self._on_app_state_changed)
@@ -361,7 +383,7 @@ class DesktopController:
                 else CharacterState.IDLE
             )
             self._last_smalltalk_anim = target
-        elif phase in {"reminder_command", "address_command"}:
+        elif phase in {"reminder_command", "address_command", "memory_command"}:
             self._last_smalltalk_anim = CharacterState.HAPPY
 
     def _on_worker_token(self, token: str) -> None:
@@ -376,7 +398,12 @@ class DesktopController:
 
     def _on_worker_finished(self, data: dict[str, Any]) -> None:
         cancelled = bool(data.get("cancelled", False))
-        if data.get("smalltalk") or data.get("reminder_command") or data.get("address_command"):
+        if (
+            data.get("smalltalk")
+            or data.get("reminder_command")
+            or data.get("address_command")
+            or data.get("memory_command")
+        ):
             # Panel wasn't fed tokens directly if we returned early in _on_worker_token
             self.panel.append_token(str(data.get("reply") or ""))
             reply = self.panel.finish_turn(cancelled=False)
@@ -489,6 +516,73 @@ class DesktopController:
             self.address_book.frequency,
         )
 
+    def _refresh_memory_view(self, query: str = "") -> None:
+        if self.memory_store is None:
+            self.panel.memory_view.set_memories([])
+            return
+        q = query or self.panel.memory_view.current_search_query()
+        self.panel.memory_view.set_memories(self.memory_store.list(limit=200, query=q))
+
+    def _refresh_memory_view_if_open(self) -> None:
+        if self.panel.isVisible() and self.panel.memory_view.isVisible():
+            self._refresh_memory_view()
+
+    def _on_memory_visibility_changed(self, visible: bool) -> None:
+        if visible:
+            self.panel.memory_view.set_memory_enabled(self.config.memory.enabled)
+            self.panel.memory_view.set_status_message("")
+            self._refresh_memory_view()
+
+    def _on_memory_enabled_toggled(self, enabled: bool) -> None:
+        self.config.memory.enabled = bool(enabled)
+        self.memory_manager.config.enabled = bool(enabled)
+        if self._user_config_path is not None:
+            save_memory_config(self._user_config_path, enabled=bool(enabled))
+        self.panel.memory_view.set_status_message("Memory enabled." if enabled else "Memory paused.")
+
+    def _on_memory_add_requested(self, text: str) -> None:
+        if self.memory_store is None:
+            return
+        if contains_secret(text):
+            self.panel.memory_view.set_status_message("Secrets cannot be stored in memory.")
+            return
+        self.memory_store.add(text, category="preference", source="manual")
+        self.panel.memory_view.set_status_message("Saved.")
+        self._refresh_memory_view()
+
+    def _on_memory_edit_requested(self, memory_id: int, text: str) -> None:
+        if self.memory_store is None:
+            return
+        if contains_secret(text):
+            self.panel.memory_view.set_status_message("Secrets cannot be stored in memory.")
+            return
+        self.memory_store.update(memory_id, text)
+        self.panel.memory_view.set_status_message("Updated.")
+        self._refresh_memory_view()
+
+    def _on_memory_delete_requested(self, memory_id: int) -> None:
+        if self.memory_store is None:
+            return
+        self.memory_store.delete(memory_id)
+        self._refresh_memory_view()
+
+    def _on_memory_clear_requested(self) -> None:
+        if self.memory_store is None:
+            return
+        self.memory_store.clear()
+        self.panel.memory_view.set_status_message("All memories deleted.")
+        self._refresh_memory_view()
+
+    def _on_memory_export_requested(self, path_str: str) -> None:
+        if self.memory_store is None:
+            return
+        data = self.memory_store.export()
+        Path(path_str).write_text(
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        self.panel.memory_view.set_status_message(f"Exported {len(data)} memories.")
+
     def _on_panel_size_changed(self, width: int, height: int) -> None:
         self._pending_panel_size = (width, height)
         self._save_panel_timer.start()
@@ -538,6 +632,8 @@ class DesktopController:
         self.character.set_paused(True)
         self.tray.hide()
         self.worker.shutdown()
+        if self.memory_store is not None:
+            self.memory_store.close()
 
     def quit(self) -> None:
         """Quit the desktop application cleanly."""
@@ -592,6 +688,7 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
         asyncio.run(lifecycle.startup())
         backend = lifecycle.get_active_llm()
         search_provider = lifecycle.get_active_search()
+        memory_store = lifecycle.get_memory_store()
 
         position_file = lifecycle.paths.data_dir / "desktop_positions.json"
         session_state_path = lifecycle.paths.data_dir / "session_state.json"
@@ -607,6 +704,7 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
             reminder_db_path=reminder_db_path,
             user_tips_path=user_tips_path,
             user_config_path=config_path or lifecycle.paths.user_config_file,
+            memory_store=memory_store,
         )
         qt_app.aboutToQuit.connect(controller.shutdown)
         controller.start()

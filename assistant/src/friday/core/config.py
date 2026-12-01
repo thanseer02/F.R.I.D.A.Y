@@ -292,6 +292,16 @@ class WellnessSection(BaseModel):
         return _validate_hhmm(value)
 
 
+class MemorySection(BaseModel):
+    """Local SQLite FTS5 long-term memory retrieval and extraction settings."""
+
+    enabled: bool = True
+    max_retrieved: int = Field(default=3, ge=1, le=10)
+    token_budget: int = Field(default=250, ge=50, le=1000)
+    extract_on_exit: bool = True
+    min_score: float = Field(default=0.3, ge=0.0, le=1.0)
+
+
 class AssistantConfig(BaseModel):
     """Validated root configuration model."""
 
@@ -306,6 +316,7 @@ class AssistantConfig(BaseModel):
     desktop: DesktopSection = Field(default_factory=DesktopSection)
     stats: StatsSection = Field(default_factory=StatsSection)
     wellness: WellnessSection = Field(default_factory=WellnessSection)
+    memory: MemorySection = Field(default_factory=MemorySection)
 
 
 def build_system_prompt(persona_name: str) -> str:
@@ -478,3 +489,12 @@ def save_persona_config(
         "address_frequency": json.dumps(address_frequency),
     }
     _update_toml_section(user_config_path, "persona", updates)
+
+
+def save_memory_config(user_config_path: Path, *, enabled: bool) -> None:
+    """Persist ``[memory]`` enabled toggle into user TOML config safely."""
+    _update_toml_section(
+        user_config_path,
+        "memory",
+        {"enabled": "true" if enabled else "false"},
+    )

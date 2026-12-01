@@ -119,3 +119,10 @@ os_notifications = true
 sound = false
 eye_rest = false
 daily_summary = true
+
+[memory]
+enabled = true
+max_retrieved = 3
+token_budget = 250
+extract_on_exit = true
+min_score = 0.3

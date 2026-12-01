@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from friday.desktop.memory_view import MemoryView
 from friday.desktop.reminders_view import RemindersView
 from friday.desktop.settings_view import SettingsView
 from friday.desktop.stats_view import StatsView
@@ -167,6 +168,23 @@ def _create_settings_icon(color_hex: str) -> QIcon:
         p.drawEllipse(5, 5, 6, 6)
         for rx, ry, x2, y2 in ((8, 2, 8, 4), (8, 12, 8, 14), (2, 8, 4, 8), (12, 8, 14, 8)):
             p.drawLine(rx, ry, x2, y2)
+
+    return _paint_icon(16, _draw)
+
+
+def _create_memory_icon(color_hex: str) -> QIcon:
+    def _draw(p: QPainter, _s: int) -> None:
+        c = QColor(color_hex)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(c, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        path = QPainterPath()
+        path.moveTo(4.0, 2.5)
+        path.lineTo(12.0, 2.5)
+        path.lineTo(12.0, 13.5)
+        path.lineTo(8.0, 10.5)
+        path.lineTo(4.0, 13.5)
+        path.closeSubpath()
+        p.drawPath(path)
 
     return _paint_icon(16, _draw)
 
@@ -368,6 +386,13 @@ class ChatPanel(QWidget):
         self._settings_btn.setToolTip("Settings")
         self._settings_btn.clicked.connect(self.show_settings)
 
+        self._memory_btn = QPushButton("", self._header_bar)
+        self._memory_btn.setObjectName("HeaderIconBtn")
+        self._memory_btn.setFixedSize(btn_sz)
+        self._memory_btn.setIconSize(icon_sz)
+        self._memory_btn.setToolTip("Long-term memory")
+        self._memory_btn.clicked.connect(self.show_memory)
+
         self._close_btn = QPushButton("", self._header_bar)
         self._close_btn.setObjectName("HeaderIconBtn")
         self._close_btn.setFixedSize(btn_sz)
@@ -377,6 +402,7 @@ class ChatPanel(QWidget):
 
         header.addWidget(self._stats_btn)
         header.addWidget(self._reminders_btn)
+        header.addWidget(self._memory_btn)
         header.addWidget(self._settings_btn)
         header.addWidget(self._mini_btn)
         header.addWidget(self._close_btn)
@@ -453,10 +479,14 @@ class ChatPanel(QWidget):
         self.settings_view = SettingsView(palette, metrics=m, parent=self._root)
         self.settings_view.back_requested.connect(self.show_chat)
 
+        self.memory_view = MemoryView(palette, metrics=m, parent=self._root)
+        self.memory_view.back_requested.connect(self.show_chat)
+
         self._stack.addWidget(self._chat_page)
         self._stack.addWidget(self.stats_view)
         self._stack.addWidget(self.reminders_view)
         self._stack.addWidget(self.settings_view)
+        self._stack.addWidget(self.memory_view)
         self._stack.setCurrentWidget(self._chat_page)
 
         self._apply_size_constraints()
@@ -533,6 +563,7 @@ class ChatPanel(QWidget):
         menu = QMenu(self)
         new_act = menu.addAction("New chat")
         copy_act = menu.addAction("Copy last reply")
+        memory_act = menu.addAction("Memory")
         settings_act = menu.addAction("Settings")
         mini_act = menu.addAction("Exit mini mode" if self._mini_mode else "Mini mode")
         reset_act = menu.addAction("Reset size")
@@ -544,6 +575,8 @@ class ChatPanel(QWidget):
             self.new_chat_requested.emit()
         elif chosen == copy_act:
             self.copy_last_reply()
+        elif chosen == memory_act:
+            self.show_memory()
         elif chosen == settings_act:
             self.show_settings()
         elif chosen == mini_act:
@@ -587,6 +620,12 @@ class ChatPanel(QWidget):
             self.set_mini_mode(False)
         self._stack.setCurrentWidget(self.settings_view)
 
+    def show_memory(self) -> None:
+        """Switch the panel to the embedded Memory view."""
+        if self._mini_mode:
+            self.set_mini_mode(False)
+        self._stack.setCurrentWidget(self.memory_view)
+
     def show_chat(self) -> None:
         """Switch the panel back to the chat transcript view."""
         self._stack.setCurrentWidget(self._chat_page)
@@ -601,6 +640,7 @@ class ChatPanel(QWidget):
         self._root.setStyleSheet(build_panel_stylesheet(palette, self._metrics))
         self._stats_btn.setIcon(_create_stats_icon(palette.accent))
         self._reminders_btn.setIcon(_create_reminders_icon(palette.text_muted))
+        self._memory_btn.setIcon(_create_memory_icon(palette.text_muted))
         self._settings_btn.setIcon(_create_settings_icon(palette.text_muted))
         self._mini_btn.setIcon(_create_mini_icon(palette.text_muted, self._mini_mode))
         self._close_btn.setIcon(_create_close_icon(palette.text_muted))
@@ -609,6 +649,7 @@ class ChatPanel(QWidget):
         self.stats_view.apply_theme(palette)
         self.reminders_view.apply_theme(palette)
         self.settings_view.apply_theme(palette)
+        self.memory_view.apply_theme(palette)
         self._render_messages()
 
     def set_always_on_top(self, always_on_top: bool) -> None:

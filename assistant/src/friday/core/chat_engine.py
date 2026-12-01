@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
 import time
@@ -19,6 +20,8 @@ from friday.core.config import AssistantConfig, build_system_prompt
 from friday.core.conversation import ConversationManager
 from friday.core.greetings import format_error_message, match_smalltalk
 from friday.core.grounding import build_grounded_messages
+from friday.core.memory_manager import MemoryManager, parse_memory_command
+from friday.core.prompt_builder import inject_memories_into_messages
 from friday.core.query_rewriter import rewrite_query
 from friday.core.reminders.parser import execute_reminder_command, parse_reminder_command
 from friday.core.reminders.store import ReminderStore
@@ -79,6 +82,8 @@ class ChatEngine:
         address_book: AddressBook | None = None,
         user_config_path: Path | None = None,
         on_address_changed: Callable[[], None] | None = None,
+        memory_manager: MemoryManager | None = None,
+        on_memory_changed: Callable[[], None] | None = None,
     ) -> None:
         self.backend = backend
         self.search_provider = search_provider
@@ -88,6 +93,9 @@ class ChatEngine:
         self.reminder_store = reminder_store
         self._user_config_path = user_config_path
         self._on_address_changed = on_address_changed
+        self.memory_manager = memory_manager
+        self._on_memory_changed = on_memory_changed
+        self._session_started_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         self.address_book = address_book or AddressBook(
             names=self.config.persona.resolved_address_names(),
             mode=self.config.persona.address_mode,
@@ -165,9 +173,20 @@ class ChatEngine:
         *,
         sources: Sequence[PageContent] = (),
     ) -> AsyncIterator[ChatEvent]:
+        import asyncio
+
         started = time.perf_counter()
         chunks: list[str] = []
-        turn_messages = self._with_turn_address_prompt(prompt_messages)
+        base_messages: Sequence[ChatMessage] = prompt_messages
+        if self.memory_manager is not None and self.config.memory.enabled:
+            retrieved = await asyncio.to_thread(self.memory_manager.retrieve, user_text)
+            if retrieved:
+                base_messages = inject_memories_into_messages(
+                    base_messages,
+                    retrieved,
+                    token_budget=self.config.memory.token_budget,
+                )
+        turn_messages = self._with_turn_address_prompt(base_messages)
         try:
             async for chunk in self.backend.chat(turn_messages, stream=True):
                 chunks.append(chunk)
@@ -339,6 +358,30 @@ class ChatEngine:
             )
             return
 
+        if self.memory_manager is not None:
+            mem_cmd = parse_memory_command(stripped)
+            if mem_cmd is not None:
+                import asyncio
+
+                reply = await asyncio.to_thread(self.memory_manager.handle_command, mem_cmd)
+                if mem_cmd.action in {"remember", "forget"} and self._on_memory_changed is not None:
+                    self._on_memory_changed()
+                yield ChatEvent(
+                    type="status",
+                    data={"phase": "memory_command", "action": mem_cmd.action},
+                )
+                yield ChatEvent(type="token", data={"text": reply})
+                yield ChatEvent(
+                    type="done",
+                    data={
+                        "reply": reply,
+                        "elapsed": 0.0,
+                        "tokens_per_sec": 0.0,
+                        "memory_command": True,
+                    },
+                )
+                return
+
         if self.config.smalltalk.enabled:
             st_match = match_smalltalk(
                 stripped,
@@ -446,3 +489,13 @@ class ChatEngine:
         chat_messages = [*self.conversation.get_messages(), ChatMessage(role="user", content=stripped)]
         async for event in self._stream_answer(chat_messages, stripped):
             yield event
+
+    async def extract_session_memories(self) -> int:
+        """Run single exit extraction call and store up to 5 durable facts."""
+        if self.memory_manager is None:
+            return 0
+        return await self.memory_manager.extract_and_store(
+            self.conversation.get_messages(),
+            self.backend,
+            started_at=self._session_started_at,
+        )
