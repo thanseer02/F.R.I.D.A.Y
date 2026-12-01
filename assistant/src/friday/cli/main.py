@@ -11,6 +11,8 @@ from typing import Optional
 
 import typer
 
+from friday.core.briefing.builder import BriefingService
+from friday.core.briefing.cache import BriefingCache
 from friday.core.cache import SearchCache
 from friday.core.chat_engine import ChatEngine, PageFetcher
 from friday.core.config import AssistantConfig, load_config
@@ -61,6 +63,7 @@ async def run_chat_loop(
     user_config_path: Optional[Path] = None,
     memory_manager: MemoryManager | None = None,
     task_service: TaskService | None = None,
+    briefing_service: BriefingService | None = None,
 ) -> list[ChatMessage]:
     """Run an interactive streaming chat loop backed by ChatEngine."""
     reader = read_input or _default_input
@@ -79,6 +82,7 @@ async def run_chat_loop(
         logger=log,
         memory_manager=memory_manager,
         task_service=task_service,
+        briefing_service=briefing_service,
         user_config_path=user_config_path,
     )
     persona_name = engine.persona_name
@@ -187,6 +191,14 @@ async def _run_chat_session(config_path: Optional[Path], debug: bool) -> None:
         rem_store.initialize(lifecycle.config.wellness)
         task_store = TaskStore(lifecycle.paths.data_dir / "friday_tasks.db")
         task_svc = TaskService(task_store, reminder_store=rem_store, config=lifecycle.config.tasks)
+        briefing_svc = BriefingService(
+            config=lifecycle.config,
+            cache=BriefingCache(lifecycle.paths.data_dir / "briefing_cache.json"),
+            search_provider=search_provider,
+            task_store=task_store,
+            reminder_store=rem_store,
+            backend=backend,
+        )
         lifecycle.touch_activity()
         await run_chat_loop(
             backend,
@@ -198,6 +210,7 @@ async def _run_chat_session(config_path: Optional[Path], debug: bool) -> None:
             user_config_path=config_path or lifecycle.paths.user_config_file,
             memory_manager=memory_mgr,
             task_service=task_svc,
+            briefing_service=briefing_svc,
         )
     finally:
         await lifecycle.shutdown()

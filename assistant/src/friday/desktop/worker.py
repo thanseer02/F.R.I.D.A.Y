@@ -15,6 +15,7 @@ from typing import Any
 from PySide6.QtCore import QThread, Signal
 
 from friday.core.address import AddressBook
+from friday.core.briefing.builder import BriefingService
 from friday.core.chat_engine import ChatEngine, PageFetcher
 from friday.core.config import AssistantConfig
 from friday.core.memory_manager import MemoryManager
@@ -50,6 +51,7 @@ class ChatWorker(QThread):
     tasks_snapshot_ready = Signal(list, list, int, int, int)  # tasks, notes, due_today, overdue, badge_count
     task_action_completed = Signal(dict)
     tasks_status_message = Signal(str)
+    briefing_ready = Signal(object)
     chat_cleared = Signal()
 
     def __init__(
@@ -64,6 +66,7 @@ class ChatWorker(QThread):
         address_book: AddressBook | None = None,
         memory_manager: MemoryManager | None = None,
         task_service: TaskService | None = None,
+        briefing_service: BriefingService | None = None,
         user_config_path: Path | None = None,
         parent: Any | None = None,
     ) -> None:
@@ -79,6 +82,7 @@ class ChatWorker(QThread):
             address_book=address_book,
             memory_manager=memory_manager,
             task_service=task_service,
+            briefing_service=briefing_service,
             user_config_path=user_config_path,
             on_address_changed=self.address_changed.emit,
             on_memory_changed=self.memories_updated.emit,
@@ -159,6 +163,19 @@ class ChatWorker(QThread):
     def free_ollama_memory(self, model_name: str) -> None:
         """Ask Ollama to unload ``model_name`` now (keep_alive=0), then refresh stats."""
         self._submit(self._free_memory_and_refresh(model_name))
+
+    def request_briefing(self, force_refresh: bool = False) -> None:
+        """Fetch/assemble daily briefing on the worker thread (off UI thread)."""
+        if not self.isRunning() and self._loop is None:
+            return
+        self._submit(self._fetch_briefing(force_refresh))
+
+    async def _fetch_briefing(self, force_refresh: bool) -> None:
+        svc = self.engine.briefing_service
+        if svc is None:
+            return
+        data = await svc.build_briefing(force_refresh=force_refresh)
+        self.briefing_ready.emit(data)
 
     def request_tasks_snapshot(self, include_done: bool = True, note_query: str = "") -> None:
         """Load tasks, notes, and counts off the UI thread."""

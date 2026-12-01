@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from friday.core.address import AddressBook
 from friday.core.config import AssistantConfig
@@ -25,6 +25,8 @@ from friday.desktop.chat_panel import ChatPanel
 class GreetingController(QObject):
     """Coordinates startup greeting, goodbye bubble, and tiny session_state persistence."""
 
+    briefing_auto_requested = Signal()
+
     def __init__(
         self,
         *,
@@ -35,6 +37,7 @@ class GreetingController(QObject):
         session_state_path: Path,
         address_book: AddressBook | None = None,
         task_summary_fn: Callable[[datetime], int] | None = None,
+        briefing_skipped_fn: Callable[[], bool] | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -44,6 +47,7 @@ class GreetingController(QObject):
         self._bubble = bubble
         self._state_path = session_state_path
         self._task_summary_fn = task_summary_fn
+        self._briefing_skipped_fn = briefing_skipped_fn
         self._state: SessionState = load_session_state(session_state_path)
         self._address_book = address_book or AddressBook(
             names=config.persona.resolved_address_names(),
@@ -98,6 +102,8 @@ class GreetingController(QObject):
         display_text = greeting.text
         suggestions = list(greeting.suggestions)
         task_chip_label: str | None = None
+        briefing_chip_label: str | None = None
+        special_chips: list[str] = []
         if self._config.tasks.enabled and self._task_summary_fn is not None:
             try:
                 due_count = int(self._task_summary_fn(now_dt))
@@ -108,7 +114,20 @@ class GreetingController(QObject):
                 task_line = self._address_book.format(f"You have {due_count} {noun} today, {{name}}.")
                 display_text = f"{display_text} {task_line}".strip()
                 task_chip_label = f"Tasks ({due_count})"
-                suggestions = [task_chip_label, *suggestions]
+                special_chips.append(task_chip_label)
+
+        skipped_today = False
+        if self._briefing_skipped_fn is not None:
+            try:
+                skipped_today = bool(self._briefing_skipped_fn())
+            except Exception:
+                skipped_today = False
+
+        if self._config.briefing.enabled and not skipped_today:
+            briefing_chip_label = "Daily briefing"
+            special_chips.append(briefing_chip_label)
+
+        suggestions = [*special_chips, *suggestions]
 
         self.persist_address_state()
 
@@ -123,7 +142,14 @@ class GreetingController(QObject):
             self._character.frameGeometry(),
             duration_ms=self._config.greetings.bubble_seconds * 1000,
         )
-        self._panel.show_greeting(display_text, suggestions, task_chip_label=task_chip_label)
+        self._panel.show_greeting(
+            display_text,
+            suggestions,
+            task_chip_label=task_chip_label,
+            briefing_chip_label=briefing_chip_label,
+        )
+        if self._config.briefing.enabled and self._config.briefing.auto_show and not skipped_today:
+            self.briefing_auto_requested.emit()
         return greeting
 
     def persist_address_state(self) -> None:

@@ -12,8 +12,11 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication
 
 from friday.core.address import AddressBook
+from friday.core.briefing.builder import BriefingService
+from friday.core.briefing.cache import BriefingCache
 from friday.core.config import (
     AssistantConfig,
+    save_briefing_config,
     save_memory_config,
     save_panel_config,
     save_persona_config,
@@ -65,6 +68,7 @@ class DesktopController:
         user_config_path: Path | None = None,
         memory_store: MemoryStore | None = None,
         tasks_db_path: Path | None = None,
+        briefing_cache_path: Path | None = None,
     ) -> None:
         self.qt_app = qt_app
         self.config = config or AssistantConfig()
@@ -88,6 +92,22 @@ class DesktopController:
             config=self.config.tasks,
         )
         self.tip_library = TipLibrary(user_tips_path=user_tips_path)
+        resolved_briefing_cache = briefing_cache_path or (
+            resolved_rem_path.parent / "briefing_cache.json"
+            if reminder_db_path is not None
+            else Path("briefing_cache.json")
+        )
+        self.briefing_cache = BriefingCache(resolved_briefing_cache)
+        self.briefing_service = BriefingService(
+            config=self.config,
+            cache=self.briefing_cache,
+            search_provider=search_provider,
+            task_store=self.task_store,
+            reminder_store=self.reminder_store,
+            tip_library=self.tip_library,
+            address_book=self.address_book if hasattr(self, "address_book") else None,
+            backend=backend,
+        )
 
         rm_cfg = self.config.desktop.reduce_motion
         char_cfg = self.config.desktop.character
@@ -116,6 +136,7 @@ class DesktopController:
             gesture_while_talking=char_cfg.gesture_while_talking,
             mouth_sync=char_cfg.mouth_sync,
         )
+        self.briefing_service.address_book = self.address_book
         self.worker = ChatWorker(
             backend,
             search_provider=search_provider,
@@ -124,6 +145,7 @@ class DesktopController:
             address_book=self.address_book,
             memory_manager=self.memory_manager,
             task_service=self.task_service,
+            briefing_service=self.briefing_service,
             user_config_path=self._user_config_path,
         )
         self.character = CharacterWidget(
@@ -182,6 +204,7 @@ class DesktopController:
             session_state_path=state_path,
             address_book=self.address_book,
             task_summary_fn=self.task_store.count_tasks_for_today_badge,
+            briefing_skipped_fn=self.briefing_cache.is_skipped_today,
         )
         self.panel.settings_view.set_values(
             self.address_book.names,
@@ -256,6 +279,13 @@ class DesktopController:
         self.panel.tasks_view.note_edited.connect(self._on_note_edited)
         self.panel.tasks_view.note_deleted.connect(self._on_note_deleted)
         self.panel.tasks_view.export_requested.connect(self.worker.export_tasks_notes)
+        self.panel.briefing_chip_clicked.connect(self._on_briefing_requested)
+        self.panel.briefing_card.visibility_changed.connect(self._on_briefing_visibility_changed)
+        self.panel.briefing_card.refresh_requested.connect(lambda: self.worker.request_briefing(True))
+        self.panel.briefing_card.skip_today_requested.connect(self._on_briefing_skipped)
+        self.panel.briefing_card.city_saved.connect(self._on_briefing_city_saved)
+        self.panel.briefing_card.open_tasks_requested.connect(self.panel.show_tasks)
+        self.greeting_controller.briefing_auto_requested.connect(self.open_briefing)
 
         # Stats sampler & worker signals
         self.stats_sampler.sample_requested.connect(self.worker.request_stats_sample)
@@ -275,6 +305,7 @@ class DesktopController:
         self.worker.tasks_snapshot_ready.connect(self._on_tasks_snapshot_ready)
         self.worker.task_action_completed.connect(self._on_task_action_completed)
         self.worker.tasks_status_message.connect(self.panel.tasks_view.set_status_message)
+        self.worker.briefing_ready.connect(self._on_briefing_ready)
         self.reminder_controller.task_reminder_done.connect(self._on_task_reminder_done)
         self.reminder_controller.task_reminder_snoozed.connect(self._on_task_reminder_snoozed)
 
@@ -416,7 +447,7 @@ class DesktopController:
                 else CharacterState.IDLE
             )
             self._last_smalltalk_anim = target
-        elif phase in {"reminder_command", "address_command", "memory_command", "task_command"}:
+        elif phase in {"reminder_command", "address_command", "memory_command", "task_command", "briefing_command"}:
             self._last_smalltalk_anim = (
                 CharacterState.VERY_HAPPY
                 if data.get("all_today_done")
@@ -441,11 +472,13 @@ class DesktopController:
             or data.get("address_command")
             or data.get("memory_command")
             or data.get("task_command")
+            or data.get("briefing_command")
         ):
             # Panel wasn't fed tokens directly if we returned early in _on_worker_token
             self.panel.append_token(str(data.get("reply") or ""))
             reply = self.panel.finish_turn(cancelled=False)
             pose_override: str | None = None
+            w_kind = str(data.get("weather_kind") or "")
             if is_thanks_message(self._last_user_text):
                 target = CharacterState.THANKS
             elif data.get("all_today_done"):
@@ -453,6 +486,12 @@ class DesktopController:
             elif data.get("task_completed"):
                 target = CharacterState.HAPPY
                 pose_override = "task_done"
+            elif w_kind == "sunny":
+                target = CharacterState.HAPPY
+                pose_override = "sunny"
+            elif w_kind in {"rain", "storm"}:
+                target = CharacterState.HAPPY
+                pose_override = "rain"
             else:
                 target = self._last_smalltalk_anim or CharacterState.HAPPY
             self._last_smalltalk_anim = None
@@ -728,6 +767,43 @@ class DesktopController:
         elif info.get("completed"):
             self.character.set_state(CharacterState.HAPPY, pose_name="task_done")
 
+    def open_briefing(self) -> None:
+        """Open the panel on the Daily Briefing card and fetch on demand."""
+        self.bubble.hide()
+        self.panel.show_briefing()
+        self.panel.anchor_near(self.character.frameGeometry())
+        self.panel.show()
+        self.panel.raise_()
+        self._on_briefing_requested()
+
+    def _on_briefing_requested(self) -> None:
+        if not self.panel.briefing_card.has_data():
+            self.panel.briefing_card.set_loading(True)
+        self.worker.request_briefing(False)
+
+    def _on_briefing_visibility_changed(self, visible: bool) -> None:
+        if visible and not self.panel.briefing_card.has_data():
+            self._on_briefing_requested()
+
+    def _on_briefing_city_saved(self, city: str) -> None:
+        self.config.briefing.city = city
+        if self._user_config_path is not None:
+            save_briefing_config(self._user_config_path, city=city)
+        self.worker.request_briefing(True)
+
+    def _on_briefing_skipped(self) -> None:
+        self.briefing_cache.skip_today()
+        self.panel.show_chat()
+
+    def _on_briefing_ready(self, data: Any) -> None:
+        self.panel.briefing_card.set_briefing(data)
+        w = getattr(data, "weather", None)
+        if w is not None:
+            if w.condition_kind == "sunny":
+                self.character.set_state(CharacterState.HAPPY, pose_name="sunny")
+            elif w.condition_kind in {"rain", "storm"}:
+                self.character.set_state(CharacterState.HAPPY, pose_name="rain")
+
     def _on_panel_size_changed(self, width: int, height: int) -> None:
         self._pending_panel_size = (width, height)
         self._save_panel_timer.start()
@@ -840,6 +916,7 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
         session_state_path = lifecycle.paths.data_dir / "session_state.json"
         reminder_db_path = lifecycle.paths.data_dir / "friday_wellness.db"
         tasks_db_path = lifecycle.paths.data_dir / "friday_tasks.db"
+        briefing_cache_path = lifecycle.paths.data_dir / "briefing_cache.json"
         user_tips_path = lifecycle.paths.data_dir / "user_tips.json"
         controller = DesktopController(
             qt_app=qt_app,
@@ -853,6 +930,7 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
             user_config_path=config_path or lifecycle.paths.user_config_file,
             memory_store=memory_store,
             tasks_db_path=tasks_db_path,
+            briefing_cache_path=briefing_cache_path,
         )
         qt_app.aboutToQuit.connect(controller.shutdown)
         controller.start()
