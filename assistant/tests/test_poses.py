@@ -7,7 +7,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
@@ -57,9 +57,7 @@ def test_offscreen_render_every_pose_to_temp_images(tmp_path: Path) -> None:
         tile = PosePreviewTile(pose, DARK_PALETTE)
         img = QImage(tile.size(), QImage.Format.Format_ARGB32_Premultiplied)
         img.fill(0)
-        painter = QPainter(img)
-        tile.render(painter)
-        painter.end()
+        tile.render(img)
         out = tmp_path / f"{name}.png"
         assert img.save(str(out))
         assert out.stat().st_size > 200

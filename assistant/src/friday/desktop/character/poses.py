@@ -62,6 +62,10 @@ def _right_rest(*, hy: float = 0.34, pose: str = "open", rot: float = -12.0, hel
 def blend_pose(a: Pose, b: Pose, t: float) -> Pose:
     """Interpolate cleanly between two poses (clamping t to [0.0, 1.0])."""
     u = _clamp(t, 0.0, 1.0)
+    if u <= 0.0:
+        return a
+    if u >= 1.0:
+        return b
     return Pose(
         name=b.name if u >= 0.5 else a.name,
         face=blend_face_params(a.face, b.face, u),

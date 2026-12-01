@@ -221,8 +221,7 @@ class CharacterAnimator:
             self.transition_to(CharacterState.TALKING)
         self._talk_energy = 1.0
         self._talk_token_count += 1
-        if self._talk_token_count % 2 == 1:
-            self._mouth_toggle = not self._mouth_toggle
+        self._mouth_toggle = not self._mouth_toggle
         if token_text and any(ch in token_text for ch in (".", "!", "?", "\n")):
             self._talk_gesture_idx = (self._talk_gesture_idx + 1) % 3
 
