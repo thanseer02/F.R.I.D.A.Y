@@ -81,6 +81,14 @@ theme = "system"
 greet_on_start = true
 autostart = false
 
+[desktop.character]
+expressions = true
+hands = true
+cursor_follow = true
+gesture_while_talking = true
+mouth_sync = true
+reduce_motion = false
+
 [stats]
 enabled = true
 interval_seconds = 2

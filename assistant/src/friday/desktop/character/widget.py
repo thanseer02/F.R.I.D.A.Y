@@ -1,4 +1,4 @@
-"""Frameless transparent animated Friday character widget drawn with QPainter."""
+"""Frameless transparent animated Friday character widget with cached QPixmap & vector parts."""
 
 from __future__ import annotations
 
@@ -7,28 +7,190 @@ import math
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QContextMenuEvent,
     QCursor,
-    QFont,
     QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QRadialGradient,
 )
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from friday.desktop.animator import CharacterAnimator, CharacterState
+from friday.desktop.character.face import FaceRenderer
+from friday.desktop.character.hands import HandsRenderer
+from friday.desktop.character.poses import Pose
+from friday.desktop.character.props import PropRenderer
 from friday.desktop.theme import ThemePalette
 from friday.platform.desktop import get_character_window_flags
 
 
+def build_static_orb_pixmap(
+    width: int,
+    height: int,
+    char_size: int,
+    palette: ThemePalette,
+    *,
+    is_error: bool = False,
+) -> QPixmap:
+    """Render static shadow, orb body gradient, border, and visor once onto a QPixmap."""
+    pix = QPixmap(width, height)
+    pix.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    cx = width / 2.0
+    cy = height / 2.0
+    r = char_size * 0.44  # slightly inset inside 136x136 so both hands fit with zero clipping
+
+    shadow_grad = QRadialGradient(cx, cy + r * 0.96, r * 0.85)
+    shadow_grad.setColorAt(0.0, QColor(0, 0, 0, 80))
+    shadow_grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(shadow_grad)
+    painter.drawEllipse(QRectF(cx - r * 0.78, cy + r * 0.72, r * 1.56, r * 0.42))
+
+    accent = QColor(palette.error_orange if is_error else palette.accent)
+    body_grad = QLinearGradient(cx, cy - r, cx, cy + r)
+    body_grad.setColorAt(0.0, QColor(palette.orb_top))
+    body_grad.setColorAt(1.0, QColor(palette.orb_bottom))
+
+    body_path = QPainterPath()
+    body_path.addEllipse(QRectF(cx - r, cy - r, r * 2.0, r * 2.0))
+    painter.setBrush(body_grad)
+    painter.setPen(QPen(accent, 1.8))
+    painter.drawPath(body_path)
+
+    vw = r * 1.24
+    vh = r * 0.64
+    visor_path = QPainterPath()
+    visor_path.addRoundedRect(
+        QRectF(cx - vw / 2.0, cy - vh * 0.46, vw, vh),
+        vh * 0.48,
+        vh * 0.48,
+    )
+    painter.setBrush(QColor(palette.visor_bg))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawPath(visor_path)
+    painter.end()
+    return pix
+
+
+def paint_character_pose(
+    painter: QPainter,
+    *,
+    width: int,
+    height: int,
+    char_size: int,
+    pose: Pose,
+    palette: ThemePalette,
+    orb_pixmap: QPixmap,
+    glow_grad: QRadialGradient,
+    face_renderer: FaceRenderer,
+    hands_renderer: HandsRenderer,
+    prop_renderer: PropRenderer,
+    center_pt: QPointF,
+    floating_prop_pt: QPointF,
+    orbit_dot_pen_brush_color: QColor,
+    glow_intensity: float = 0.55,
+    shake_x: float = 0.0,
+    orbit_angle: float = 0.0,
+    show_thinking_dots: bool = False,
+    is_error: bool = False,
+    expressions_enabled: bool = True,
+    hands_enabled: bool = True,
+    reduced_opacity: float = 1.0,
+) -> None:
+    """Paint the cached orb + dynamic face, hands, and prop with zero heap allocations."""
+    cx = width / 2.0
+    cy = height / 2.0
+    r = char_size * 0.44
+
+    painter.save()
+    if reduced_opacity < 1.0:
+        painter.setOpacity(reduced_opacity)
+
+    painter.translate(
+        shake_x * 6.0 + pose.body_offset_x * r * 0.35,
+        pose.body_offset_y * r * 0.35,
+    )
+    if abs(pose.body_tilt) > 0.05:
+        painter.translate(cx, cy)
+        painter.rotate(pose.body_tilt)
+        painter.translate(-cx, -cy)
+
+    # Outer glow halo
+    painter.save()
+    painter.setOpacity((0.28 + 0.62 * glow_intensity) * reduced_opacity)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(glow_grad)
+    painter.drawEllipse(QRectF(cx - r - 12.0, cy - r - 12.0, (r + 12.0) * 2.0, (r + 12.0) * 2.0))
+    painter.restore()
+
+    # Cached static orb body + visor + shadow
+    painter.drawPixmap(0, 0, orb_pixmap)
+
+    # Dynamic face inside visor
+    center_pt.setX(cx)
+    center_pt.setY(cy)
+    face_renderer.draw(
+        painter,
+        pose.face,
+        center_pt,
+        is_error=is_error,
+        expressions_enabled=expressions_enabled,
+    )
+
+    # Thinking orbiting dots
+    if show_thinking_dots:
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(orbit_dot_pen_brush_color)
+        orbit_r = r + 6.0
+        for idx in range(3):
+            ang = orbit_angle + idx * (2.0 * math.pi / 3.0)
+            dx = cx + math.cos(ang) * orbit_r
+            dy = cy + math.sin(ang) * orbit_r
+            painter.drawEllipse(QRectF(dx - 2.6, dy - 2.6, 5.2, 5.2))
+        painter.restore()
+
+    # Two expressive hands + held props
+    if hands_enabled:
+        hands_renderer.draw_hand(
+            painter,
+            pose.left_hand,
+            center_pt,
+            is_left=True,
+            prop_renderer=prop_renderer,
+            accent_override=orbit_dot_pen_brush_color,
+        )
+        hands_renderer.draw_hand(
+            painter,
+            pose.right_hand,
+            center_pt,
+            is_left=False,
+            prop_renderer=prop_renderer,
+            accent_override=orbit_dot_pen_brush_color,
+        )
+
+    # Floating expression prop (sparkle, question_mark, light_bulb, z_letters, heart, checkmark)
+    if pose.floating_prop and expressions_enabled:
+        floating_prop_pt.setX(cx + r * 0.88)
+        floating_prop_pt.setY(cy - r * 0.88)
+        prop_renderer.draw(painter, pose.floating_prop, floating_prop_pt)
+
+    painter.restore()
+
+
 class CharacterWidget(QWidget):
-    """Floating vector robot orb supporting drag, hover, blink, sleep, and menu."""
+    """Floating vector robot orb supporting expressive faces, two hands, drag, blink, glance, sleep, and menu."""
 
     clicked = Signal()
     double_clicked = Signal()
@@ -78,7 +240,7 @@ class CharacterWidget(QWidget):
         self._drag_press_global = QPoint()
         self._drag_offset = QPoint()
 
-        # Timers: NO continuous timer during IDLE / SLEEPING!
+        # Timers: NO continuous timer during IDLE / TIRED / SLEEPING!
         self._anim_timer = QTimer(self)
         self._anim_timer.setInterval(33)  # <= 30 FPS active clock
         self._anim_timer.timeout.connect(self._on_anim_tick)
@@ -91,82 +253,125 @@ class CharacterWidget(QWidget):
         self._blink_end_timer.setSingleShot(True)
         self._blink_end_timer.timeout.connect(self._on_blink_end)
 
+        self._glance_timer = QTimer(self)
+        self._glance_timer.setSingleShot(True)
+        self._glance_timer.timeout.connect(self._on_glance_start)
+
+        self._glance_end_timer = QTimer(self)
+        self._glance_end_timer.setSingleShot(True)
+        self._glance_end_timer.timeout.connect(self._on_glance_end)
+
+        self._tired_timer = QTimer(self)
+        self._tired_timer.setSingleShot(True)
+        self._tired_timer.timeout.connect(self._on_tired_timeout)
+
         self._sleep_timer = QTimer(self)
         self._sleep_timer.setSingleShot(True)
         self._sleep_timer.timeout.connect(self._on_sleep_timeout)
 
-        # Cached QPainterPaths & QGradients (zero per-frame heap allocation)
-        self._body_path = QPainterPath()
-        self._visor_path = QPainterPath()
-        self._shadow_grad = QRadialGradient()
-        self._body_grad = QLinearGradient()
-        self._glow_grad = QRadialGradient()
+        # Pre-built pixmaps, gradients, renderers, and reusable point structs (zero per-frame allocations)
+        r = self._char_size * 0.44
+        accent = QColor(self._palette.accent)
+        error_col = QColor(self._palette.error_orange)
+        body_col = QColor(self._palette.orb_top)
+        text_col = QColor(self._palette.text_muted)
+
+        self._orb_pixmap_normal = QPixmap()
+        self._orb_pixmap_error = QPixmap()
+        self._glow_grad_normal = QRadialGradient()
+        self._glow_grad_error = QRadialGradient()
+        self._accent_color = accent
+        self._error_color = error_col
+        self._center_pt = QPointF()
+        self._prop_pt = QPointF()
+
+        self._prop_renderer = PropRenderer(r * 0.30, accent, text_col)
+        self._face_renderer = FaceRenderer(r, accent, error_col)
+        self._hands_renderer = HandsRenderer(r, body_col, accent)
         self._rebuild_caches()
 
         self._restore_or_place_initial()
         self._schedule_blink()
+        self._schedule_glance()
         self._reset_sleep_timer()
 
     def _rebuild_caches(self) -> None:
-        """Pre-compute QPainterPaths and gradients once per size/theme change."""
+        """Pre-compute QPixmap caches, QPainterPaths, and gradients once per size/theme change."""
         cx = self.width() / 2.0
         cy = self.height() / 2.0
-        r = self._char_size / 2.0
-
-        self._body_path = QPainterPath()
-        self._body_path.addEllipse(QRectF(cx - r, cy - r, r * 2.0, r * 2.0))
-
-        vw = r * 1.24
-        vh = r * 0.62
-        self._visor_path = QPainterPath()
-        self._visor_path.addRoundedRect(
-            QRectF(cx - vw / 2.0, cy - vh * 0.45, vw, vh),
-            vh * 0.48,
-            vh * 0.48,
-        )
-
-        self._shadow_grad = QRadialGradient(cx, cy + r * 0.96, r * 0.85)
-        self._shadow_grad.setColorAt(0.0, QColor(0, 0, 0, 80))
-        self._shadow_grad.setColorAt(1.0, QColor(0, 0, 0, 0))
-
-        self._body_grad = QLinearGradient(cx, cy - r, cx, cy + r)
-        self._body_grad.setColorAt(0.0, QColor(self._palette.orb_top))
-        self._body_grad.setColorAt(1.0, QColor(self._palette.orb_bottom))
+        r = self._char_size * 0.44
 
         accent = QColor(self._palette.accent)
-        self._glow_grad = QRadialGradient(cx, cy, r + self._pad * 0.85)
-        self._glow_grad.setColorAt(0.65, QColor(accent.red(), accent.green(), accent.blue(), 110))
-        self._glow_grad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+        error_col = QColor(self._palette.error_orange)
+        body_col = QColor(self._palette.orb_top)
+        text_col = QColor(self._palette.text_muted)
+        self._accent_color = accent
+        self._error_color = error_col
+
+        self._orb_pixmap_normal = build_static_orb_pixmap(
+            self.width(), self.height(), self._char_size, self._palette, is_error=False
+        )
+        self._orb_pixmap_error = build_static_orb_pixmap(
+            self.width(), self.height(), self._char_size, self._palette, is_error=True
+        )
+
+        self._glow_grad_normal = QRadialGradient(cx, cy, r + self._pad * 0.85)
+        self._glow_grad_normal.setColorAt(0.62, QColor(accent.red(), accent.green(), accent.blue(), 110))
+        self._glow_grad_normal.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+
+        self._glow_grad_error = QRadialGradient(cx, cy, r + self._pad * 0.85)
+        self._glow_grad_error.setColorAt(0.62, QColor(error_col.red(), error_col.green(), error_col.blue(), 115))
+        self._glow_grad_error.setColorAt(1.0, QColor(error_col.red(), error_col.green(), error_col.blue(), 0))
+
+        self._prop_renderer.rebuild(r * 0.30, accent, text_col)
+        self._face_renderer.rebuild(r, accent, error_col)
+        self._hands_renderer.rebuild(r, body_col, accent)
 
     def apply_theme(self, palette: ThemePalette) -> None:
-        """Update cached gradients for light/dark theme."""
+        """Update cached pixmaps and colors for light/dark theme."""
         self._palette = palette
         self._rebuild_caches()
         self.update()
 
-    def set_state(self, state: CharacterState, *, error_message: str = "") -> None:
+    def set_state(
+        self,
+        state: CharacterState,
+        *,
+        error_message: str = "",
+        pose_name: str | None = None,
+    ) -> None:
         """Transition animator state and start/stop timers appropriately."""
-        changed = self.animator.transition_to(state, error_message=error_message)
+        changed = self.animator.transition_to(
+            state,
+            error_message=error_message,
+            pose_name=pose_name,
+        )
         self._sync_timers()
         if changed:
             self.update()
 
-    def notify_token(self) -> None:
-        """Notify animator that a streaming token arrived."""
-        self.animator.on_token()
+    def notify_token(self, token_text: str = "") -> None:
+        """Notify animator that a streamed token batch arrived."""
+        self.animator.on_token(token_text)
         self._sync_timers()
+        if self.animator.reduce_motion:
+            self.update()
 
     def set_paused(self, paused: bool) -> None:
-        """Pause/resume all animations and timers (when hidden or screen locked)."""
+        """Pause/resume all animations and single-shot timers."""
         self.animator.set_paused(paused)
         if paused:
             self._anim_timer.stop()
             self._blink_timer.stop()
             self._blink_end_timer.stop()
+            self._glance_timer.stop()
+            self._glance_end_timer.stop()
+            self._tired_timer.stop()
             self._sleep_timer.stop()
         else:
             self._sync_timers()
             self._schedule_blink()
+            self._schedule_glance()
             self._reset_sleep_timer()
 
     def _sync_timers(self) -> None:
@@ -179,6 +384,7 @@ class CharacterWidget(QWidget):
         if self.animator.state == CharacterState.IDLE:
             self._reset_sleep_timer()
         else:
+            self._tired_timer.stop()
             self._sleep_timer.stop()
 
     def _on_anim_tick(self) -> None:
@@ -207,18 +413,46 @@ class CharacterWidget(QWidget):
             self.update()
         self._schedule_blink()
 
+    def _schedule_glance(self) -> None:
+        if self.animator.paused or self.animator.reduce_motion:
+            return
+        delay_ms = int(self.animator.next_glance_delay_seconds() * 1000)
+        self._glance_timer.start(delay_ms)
+
+    def _on_glance_start(self) -> None:
+        if self.animator.start_glance():
+            self.update()
+            self._glance_end_timer.start(int(self.animator.glance_duration * 1000))
+        else:
+            self._schedule_glance()
+
+    def _on_glance_end(self) -> None:
+        if self.animator.end_glance():
+            self.update()
+        self._schedule_glance()
+
     def _reset_sleep_timer(self) -> None:
         if self.animator.paused or self.animator.state != CharacterState.IDLE:
             return
-        self._sleep_timer.start(int(self.animator.sleep_after_seconds * 1000))
+        sleep_ms = int(self.animator.sleep_after_seconds * 1000)
+        tired_ms = max(5000, int(sleep_ms * 0.70))
+        if sleep_ms > 10000:
+            self._tired_timer.start(tired_ms)
+        self._sleep_timer.start(sleep_ms)
+
+    def _on_tired_timeout(self) -> None:
+        if self.animator.state == CharacterState.IDLE:
+            self.animator.transition_to(CharacterState.TIRED)
+            self._anim_timer.stop()
+            self.update()
 
     def _on_sleep_timeout(self) -> None:
-        if self.animator.state == CharacterState.IDLE:
+        if self.animator.state in {CharacterState.IDLE, CharacterState.TIRED}:
             self.set_state(CharacterState.SLEEPING)
 
     def wake_up(self) -> None:
-        """Wake character from SLEEPING back to IDLE."""
-        if self.animator.state == CharacterState.SLEEPING:
+        """Wake character from TIRED or SLEEPING back to IDLE."""
+        if self.animator.state in {CharacterState.SLEEPING, CharacterState.TIRED}:
             self.set_state(CharacterState.IDLE)
         self._reset_sleep_timer()
 
@@ -298,115 +532,33 @@ class CharacterWidget(QWidget):
         self.move(self._clamp_to_screen(pt))
 
     def paintEvent(self, event: Any) -> None:
-        pose = self.animator.compute_pose()
+        char_pose = self.animator.compute_pose()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        cx = self.width() / 2.0
-        cy = self.height() / 2.0
-        r = self._char_size / 2.0
-
-        # Soft ground shadow
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._shadow_grad)
-        painter.drawEllipse(QRectF(cx - r * 0.78, cy + r * 0.72, r * 1.56, r * 0.42))
-
-        painter.save()
-        painter.translate(pose.shake_x * 6.0 + pose.lean_x * 6.0, pose.bob_y * 12.0)
-
-        # Outer glow halo
-        painter.setOpacity(0.3 + 0.7 * pose.glow_intensity)
-        painter.setBrush(self._glow_grad)
-        painter.drawEllipse(QRectF(cx - r - 12, cy - r - 12, (r + 12) * 2, (r + 12) * 2))
-        painter.setOpacity(1.0)
-
-        # Round orb body
-        accent = QColor(
-            self._palette.error_orange
-            if pose.state == CharacterState.ERROR
-            else self._palette.accent
+        is_error = char_pose.state == CharacterState.ERROR
+        paint_character_pose(
+            painter,
+            width=self.width(),
+            height=self.height(),
+            char_size=self._char_size,
+            pose=char_pose.pose,
+            palette=self._palette,
+            orb_pixmap=self._orb_pixmap_error if is_error else self._orb_pixmap_normal,
+            glow_grad=self._glow_grad_error if is_error else self._glow_grad_normal,
+            face_renderer=self._face_renderer,
+            hands_renderer=self._hands_renderer,
+            prop_renderer=self._prop_renderer,
+            center_pt=self._center_pt,
+            floating_prop_pt=self._prop_pt,
+            orbit_dot_pen_brush_color=self._error_color if is_error else self._accent_color,
+            glow_intensity=char_pose.glow_intensity,
+            shake_x=char_pose.shake_x,
+            orbit_angle=char_pose.orbit_angle,
+            show_thinking_dots=char_pose.state == CharacterState.THINKING,
+            is_error=is_error,
+            expressions_enabled=self.animator.expressions_enabled,
+            hands_enabled=self.animator.hands_enabled,
         )
-        painter.setBrush(self._body_grad)
-        painter.setPen(QPen(accent, 1.8))
-        painter.drawPath(self._body_path)
-
-        # Visor plate
-        painter.setBrush(QColor(self._palette.visor_bg))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawPath(self._visor_path)
-
-        # Eyes
-        eye_color = accent
-        eye_dx = pose.look_x * (r * 0.14)
-        eye_dy = pose.look_y * (r * 0.08)
-        eye_sep = r * 0.28
-        eye_y = cy - r * 0.07 + eye_dy
-
-        if pose.state == CharacterState.SLEEPING or pose.eye_openness <= 0.12:
-            painter.setPen(QPen(eye_color, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            for side in (-1.0, 1.0):
-                ex = cx + side * eye_sep + eye_dx
-                painter.drawLine(QPoint(int(ex - 6), int(eye_y)), QPoint(int(ex + 6), int(eye_y)))
-        else:
-            painter.setBrush(eye_color)
-            painter.setPen(Qt.PenStyle.NoPen)
-            ew = r * 0.16 * pose.eye_scale
-            eh = r * 0.21 * pose.eye_scale * pose.eye_openness
-            for side in (-1.0, 1.0):
-                ex = cx + side * eye_sep + eye_dx
-                painter.drawEllipse(QRectF(ex - ew / 2.0, eye_y - eh / 2.0, ew, eh))
-
-        # Mouth / talking pulse
-        if pose.state == CharacterState.TALKING:
-            mw = r * (0.28 + 0.16 * pose.talk_pulse)
-            mh = max(2.5, r * 0.12 * pose.talk_pulse)
-            painter.setBrush(eye_color)
-            painter.drawRoundedRect(QRectF(cx - mw / 2.0, cy + r * 0.14, mw, mh), 2.0, 2.0)
-
-        # Hover / greeting small wave fin
-        if pose.state in {CharacterState.HOVER, CharacterState.WAVE}:
-            painter.save()
-            painter.translate(cx + r * 0.92, cy + r * 0.15)
-            painter.rotate(math.degrees(pose.wave_angle) - 20.0)
-            painter.setBrush(accent)
-            painter.drawRoundedRect(QRectF(-3, -12, 6, 14), 3, 3)
-            painter.restore()
-
-        # Thinking orbiting dots
-        if pose.state == CharacterState.THINKING:
-            painter.setBrush(accent)
-            orbit_r = r + 7.0
-            for idx in range(3):
-                ang = pose.orbit_angle + idx * (2.0 * math.pi / 3.0)
-                dx = cx + math.cos(ang) * orbit_r
-                dy = cy + math.sin(ang) * orbit_r
-                painter.drawEllipse(QRectF(dx - 3.0, dy - 3.0, 6.0, 6.0))
-
-        # Searching magnifier + scan line
-        if pose.state == CharacterState.SEARCHING:
-            mx = cx + (pose.scan_progress - 0.5) * r * 0.7
-            my = cy - r * 0.85
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(accent, 2.0))
-            painter.drawEllipse(QRectF(mx - 6, my - 6, 12, 12))
-            painter.drawLine(int(mx + 4), int(my + 4), int(mx + 9), int(my + 9))
-
-        # Happy sparkles
-        if pose.state == CharacterState.HAPPY and pose.sparkle_alpha > 0.05:
-            painter.setPen(QPen(accent, 2.0))
-            painter.setOpacity(pose.sparkle_alpha)
-            for sx, sy in ((cx - r * 0.9, cy - r * 0.7), (cx + r * 0.9, cy - r * 0.6)):
-                painter.drawLine(int(sx - 5), int(sy), int(sx + 5), int(sy))
-                painter.drawLine(int(sx), int(sy - 5), int(sx), int(sy + 5))
-            painter.setOpacity(1.0)
-
-        # Sleeping "z"
-        if pose.state == CharacterState.SLEEPING:
-            painter.setPen(QPen(QColor(self._palette.text_muted), 1.5))
-            painter.setFont(QFont("SansSerif", 10, QFont.Weight.Bold))
-            painter.drawText(int(cx + r * 0.55), int(cy - r * 0.65), "z")
-
-        painter.restore()
 
     def enterEvent(self, event: Any) -> None:
         self.wake_up()
@@ -436,7 +588,9 @@ class CharacterWidget(QWidget):
         if self._dragging:
             global_pt = event.globalPosition().toPoint()
             if (global_pt - self._drag_press_global).manhattanLength() > 5:
-                self._drag_moved = True
+                if not self._drag_moved:
+                    self._drag_moved = True
+                    self.set_state(CharacterState.DRAG)
             if self._drag_moved:
                 clamped = self._clamp_to_screen(global_pt - self._drag_offset)
                 self.move(clamped)
@@ -444,12 +598,13 @@ class CharacterWidget(QWidget):
             event.accept()
             return
 
-        if self.animator.state == CharacterState.HOVER:
+        if self.animator.state in {CharacterState.HOVER, CharacterState.IDLE}:
             local = event.position()
             nx = (local.x() - self.width() / 2.0) / (self.width() / 2.0)
             ny = (local.y() - self.height() / 2.0) / (self.height() / 2.0)
             self.animator.set_cursor_offset(nx, ny)
-            self.update()
+            if self.animator.state == CharacterState.HOVER:
+                self.update()
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
@@ -459,6 +614,8 @@ class CharacterWidget(QWidget):
             self._drag_moved = False
             if was_drag:
                 self._save_position()
+                if self.animator.state == CharacterState.DRAG:
+                    self.set_state(CharacterState.IDLE)
             else:
                 self.clicked.emit()
             event.accept()
@@ -468,6 +625,7 @@ class CharacterWidget(QWidget):
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = False
+            self._drag_moved = False
             self.double_clicked.emit()
             event.accept()
             return

@@ -185,9 +185,19 @@ async def _run_stats_command(config_path: Optional[Path]) -> str:
     return format_stats(stats)
 
 
-def _run_desktop_cli(config_path: Optional[Path], *, restart: bool = False) -> None:
+def _run_desktop_cli(
+    config_path: Optional[Path],
+    *,
+    restart: bool = False,
+    poses: bool = False,
+) -> None:
     """Import Qt desktop entry point lazily and execute it."""
     try:
+        if poses:
+            from friday.desktop.poses_gallery import launch_poses_gallery
+
+            raise typer.Exit(code=launch_poses_gallery(config_path=config_path))
+
         from friday.desktop.app import launch_desktop
     except ImportError:
         _default_output(
@@ -222,6 +232,11 @@ def desktop_command(
         "--restart",
         help="Stop any running Friday desktop instance and launch a fresh one.",
     ),
+    poses: bool = typer.Option(
+        False,
+        "--poses",
+        help="Open a gallery window showing all character poses for review.",
+    ),
 ) -> None:
     """Launch the native Friday floating desktop character and chat panel."""
     if install_autostart and remove_autostart:
@@ -245,7 +260,7 @@ def desktop_command(
             _default_output("No login autostart entry found.", newline=True)
         return
 
-    _run_desktop_cli(config, restart=restart)
+    _run_desktop_cli(config, restart=restart, poses=poses)
 
 
 @app.command("restart")

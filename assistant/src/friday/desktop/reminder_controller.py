@@ -231,7 +231,15 @@ class ReminderController(QObject):
             default_goal=self.config.wellness.water_goal,
         )
 
-        self.character.set_state(CharacterState.WAVE)
+        _REMINDER_KIND_STATE = {
+            "water": CharacterState.REMINDER_WATER,
+            "stretch": CharacterState.REMINDER_STRETCH,
+            "eyes": CharacterState.REMINDER_EYES,
+            "posture": CharacterState.REMINDER_POSTURE,
+            "walk": CharacterState.REMINDER_WALK,
+            "wind_down": CharacterState.REMINDER_WIND_DOWN,
+        }
+        self.character.set_state(_REMINDER_KIND_STATE.get(reminder.kind, CharacterState.WAVE))
         self.bubble.show_message(msg, self.character.frameGeometry(), duration_ms=6000)
         self.card.show_reminder(reminder, msg, tip, water, self.character.frameGeometry())
 

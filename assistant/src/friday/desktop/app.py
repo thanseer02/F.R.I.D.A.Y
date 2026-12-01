@@ -16,7 +16,7 @@ from friday.core.reminders.store import ReminderStore
 from friday.core.reminders.tips import TipLibrary
 from friday.desktop.animator import CharacterAnimator, CharacterState
 from friday.desktop.bubble import SpeechBubble
-from friday.desktop.character import CharacterWidget
+from friday.desktop.character import CharacterWidget, detect_emotion_cue, is_thanks_message
 from friday.desktop.chat_panel import ChatPanel
 from friday.desktop.greeting_controller import GreetingController
 from friday.desktop.reminder_card import ReminderCard
@@ -53,13 +53,15 @@ class DesktopController:
         self.config = config or AssistantConfig()
         self.palette = resolve_theme(self.config.desktop.theme, qt_app)
         self._last_smalltalk_anim: CharacterState | None = None
+        self._last_user_text: str = ""
         self.reminder_store = ReminderStore(
             reminder_db_path or Path("friday_wellness.db")
         )
         self.tip_library = TipLibrary(user_tips_path=user_tips_path)
 
         rm_cfg = self.config.desktop.reduce_motion
-        reduce_motion = (
+        char_cfg = self.config.desktop.character
+        reduce_motion = bool(char_cfg.reduce_motion) or (
             is_os_reduce_motion_enabled()
             if isinstance(rm_cfg, str) and rm_cfg.lower() == "auto"
             else bool(rm_cfg)
@@ -68,6 +70,11 @@ class DesktopController:
         self.animator = CharacterAnimator(
             sleep_after_seconds=float(self.config.desktop.sleep_after_seconds),
             reduce_motion=reduce_motion,
+            expressions_enabled=char_cfg.expressions,
+            hands_enabled=char_cfg.hands,
+            cursor_follow=char_cfg.cursor_follow,
+            gesture_while_talking=char_cfg.gesture_while_talking,
+            mouth_sync=char_cfg.mouth_sync,
         )
         self.worker = ChatWorker(
             backend,
@@ -283,6 +290,7 @@ class DesktopController:
     def _on_message_submitted(self, text: str) -> None:
         self._typing_idle_timer.stop()
         self._last_smalltalk_anim = None
+        self._last_user_text = text
         self.bubble.hide()
         self.character.set_state(CharacterState.THINKING)
         self.worker.send_message(text)
@@ -315,7 +323,7 @@ class DesktopController:
         if self._last_smalltalk_anim is not None:
             self.character.set_state(self._last_smalltalk_anim)
             return
-        self.character.notify_token()
+        self.character.notify_token(token)
         self.panel.append_token(token)
 
     def _on_worker_sources(self, sources: list[dict[str, str]]) -> None:
@@ -327,7 +335,10 @@ class DesktopController:
             # Panel wasn't fed tokens directly if we returned early in _on_worker_token
             self.panel.append_token(str(data.get("reply") or ""))
             reply = self.panel.finish_turn(cancelled=False)
-            target = self._last_smalltalk_anim or CharacterState.HAPPY
+            if is_thanks_message(self._last_user_text):
+                target = CharacterState.THANKS
+            else:
+                target = self._last_smalltalk_anim or CharacterState.HAPPY
             self._last_smalltalk_anim = None
             self.character.set_state(target)
             if not self.panel.isVisible() and reply:
@@ -338,7 +349,21 @@ class DesktopController:
         if cancelled:
             self.character.set_state(CharacterState.IDLE)
             return
-        self.character.set_state(CharacterState.HAPPY)
+
+        if is_thanks_message(self._last_user_text):
+            target = CharacterState.THANKS
+        else:
+            cue = detect_emotion_cue(reply)
+            target = (
+                CharacterState.APOLOGETIC
+                if cue == "apologetic"
+                else CharacterState.VERY_HAPPY
+                if cue == "very_happy"
+                else CharacterState.CURIOUS
+                if cue == "curious"
+                else CharacterState.HAPPY
+            )
+        self.character.set_state(target)
         if not self.panel.isVisible() and reply:
             first_line = reply.splitlines()[0]
             self.bubble.show_message(first_line, self.character.frameGeometry(), duration_ms=5000)

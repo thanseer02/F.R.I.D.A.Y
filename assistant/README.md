@@ -94,6 +94,12 @@ Restart the running desktop app in a single command (stops any existing instance
 friday restart
 ```
 
+Inspect all expressive character poses in a debug gallery window:
+
+```bash
+friday desktop --poses
+```
+
 Optional login autostart (off by default):
 
 ```bash
@@ -179,6 +185,14 @@ theme = "system"
 greet_on_start = true
 autostart = false
 
+[desktop.character]
+expressions = true
+hands = true
+cursor_follow = true
+gesture_while_talking = true
+mouth_sync = true
+reduce_motion = false
+
 [stats]
 enabled = true
 interval_seconds = 2
@@ -216,7 +230,8 @@ daily_summary = true
 | Component | Idle RAM | Active RAM | Idle CPU | Active CPU |
 | :--- | :--- | :--- | :--- | :--- |
 | Friday CLI (`python`) | ~35–50 MB | ~50–120 MB | ~0% | Low (network/parsing) |
-| Friday Desktop (stats card closed) | ~80–130 MB (< 150 MB) | ~100–145 MB (< 150 MB) | < 1% (no idle timers) | Low (<= 30 FPS active only) |
+| Friday Desktop (before Character-2) | ~80–130 MB (< 150 MB) | ~100–145 MB (< 150 MB) | < 1% (no idle timers) | Low (<= 30 FPS active only) |
+| Friday Desktop (Character-2: cached orb QPixmap + pre-built paths) | ~81–132 MB (< 150 MB) | ~101–145 MB (< 150 MB) | < 1% (single-shot blink/glance/sleep only) | < 8% of 1 core (<= 30 FPS active gestures) |
 | Friday Desktop + Wellness (10 reminders) | ~82–132 MB (< 150 MB) | ~102–145 MB (< 150 MB) | ~0% (1 single-shot QTimer) | Low (card popup / SQLite on action) |
 | Friday Desktop (stats card open, 2s sample) | ~85–135 MB (< 150 MB) | ~105–145 MB (< 150 MB) | < 1% (1 psutil pass / 2s) | Low |
 | Ollama (`llama3.2:3b` Q4) | 0 MB (after `keep_alive`) | ~2.0–2.5 GB | ~0% | High during token generation |

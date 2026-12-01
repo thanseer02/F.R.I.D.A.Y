@@ -175,6 +175,17 @@ class RouterSection(BaseModel):
     )
 
 
+class CharacterSection(BaseModel):
+    """Expressive face, hands, and micro-behavior settings for desktop character."""
+
+    expressions: bool = True
+    hands: bool = True
+    cursor_follow: bool = True
+    gesture_while_talking: bool = True
+    mouth_sync: bool = True
+    reduce_motion: bool = False
+
+
 class DesktopSection(BaseModel):
     """Desktop character, positioning, motion, and theme settings."""
 
@@ -186,6 +197,7 @@ class DesktopSection(BaseModel):
     theme: str = "system"
     greet_on_start: bool = True
     autostart: bool = False
+    character: CharacterSection = Field(default_factory=CharacterSection)
 
     @field_validator("theme")
     @classmethod

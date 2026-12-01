@@ -85,7 +85,12 @@ class GreetingController(QObject):
         )
         self._last_variant_id = greeting.variant_id
 
-        self._character.set_state(CharacterState.WAVE)
+        pose_name = (
+            "greeting_return"
+            if str(greeting.variant_id).startswith("returning")
+            else "greeting"
+        )
+        self._character.set_state(CharacterState.WAVE, pose_name=pose_name)
         self._bubble.show_message(
             greeting.text,
             self._character.frameGeometry(),
@@ -128,7 +133,7 @@ class GreetingController(QObject):
                 user_name=self._user_name,
                 persona_name=self._config.persona.name,
             )
-            self._character.set_state(CharacterState.WAVE)
+            self._character.set_state(CharacterState.WAVE, pose_name="goodbye")
             self._bubble.show_message(
                 bye_text,
                 self._character.frameGeometry(),
