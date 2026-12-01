@@ -88,6 +88,12 @@ Launch the native floating desktop character and chat panel (requires `pip insta
 friday desktop
 ```
 
+Restart the running desktop app in a single command (stops any existing instance and relaunches):
+
+```bash
+friday restart
+```
+
 Optional login autostart (off by default):
 
 ```bash

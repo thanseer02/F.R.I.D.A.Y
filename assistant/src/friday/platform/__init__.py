@@ -12,6 +12,7 @@ from friday.platform.desktop import (
     get_character_window_flags,
     get_panel_window_flags,
     is_os_reduce_motion_enabled,
+    stop_process_by_pid,
 )
 from friday.platform.metrics import get_process_rss_mb
 from friday.platform.paths import AppPaths, get_app_paths, migrate_legacy_app_data
@@ -28,4 +29,5 @@ __all__ = [
     "get_process_rss_mb",
     "is_os_reduce_motion_enabled",
     "migrate_legacy_app_data",
+    "stop_process_by_pid",
 ]

@@ -27,7 +27,11 @@ from friday.desktop.tray import TrayManager
 from friday.desktop.worker import ChatWorker
 from friday.interfaces.llm import LLMBackend
 from friday.interfaces.search import SearchProvider
-from friday.platform.desktop import configure_os_app_behavior, is_os_reduce_motion_enabled
+from friday.platform.desktop import (
+    configure_os_app_behavior,
+    is_os_reduce_motion_enabled,
+    stop_process_by_pid,
+)
 
 
 class DesktopController:
@@ -394,41 +398,69 @@ class DesktopController:
         self.qt_app.quit()
 
 
-def launch_desktop(config_path: Path | None = None) -> int:
-    """Entry point for `friday desktop`."""
+def _acquire_or_restart_lock(cache_dir: Path, *, restart: bool = False) -> QLockFile | None:
+    """Acquire the single-instance lock, optionally stopping any active instance first."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    lock_file = QLockFile(str(cache_dir / "friday-desktop.lock"))
+    lock_file.setStaleLockTime(0)
+    if lock_file.tryLock(100):
+        return lock_file
+
+    if not restart:
+        return None
+
+    info = lock_file.getLockInfo()
+    pid = 0
+    if isinstance(info, tuple) and len(info) >= 3:
+        raw_pid = info[1] if len(info) == 4 else info[0]
+        if isinstance(raw_pid, int):
+            pid = raw_pid
+
+    if pid > 0 and stop_process_by_pid(pid, timeout_seconds=3.0):
+        lock_file.removeStaleLockFile()
+        if lock_file.tryLock(500):
+            return lock_file
+
+    return None
+
+
+def launch_desktop(config_path: Path | None = None, *, restart: bool = False) -> int:
+    """Entry point for `friday desktop` (and `friday restart`)."""
     configure_os_app_behavior()
     lifecycle = AppLifecycle.from_config_files(user_config_path=config_path)
-    asyncio.run(lifecycle.startup())
-    backend = lifecycle.get_active_llm()
-    search_provider = lifecycle.get_active_search()
+
+    lock_file = _acquire_or_restart_lock(lifecycle.paths.cache_dir, restart=restart)
+    if lock_file is None:
+        if restart:
+            print("Could not restart: unable to stop the running Friday desktop instance.")
+        else:
+            print("Friday desktop is already running.")
+        return 1
 
     qt_app = QApplication.instance() or QApplication([])
     qt_app.setQuitOnLastWindowClosed(False)
 
-    lifecycle.paths.cache_dir.mkdir(parents=True, exist_ok=True)
-    lock_file = QLockFile(str(lifecycle.paths.cache_dir / "friday-desktop.lock"))
-    lock_file.setStaleLockTime(0)
-    if not lock_file.tryLock(100):
-        print("Friday desktop is already running.")
-        return 1
-
-    position_file = lifecycle.paths.data_dir / "desktop_positions.json"
-    session_state_path = lifecycle.paths.data_dir / "session_state.json"
-    reminder_db_path = lifecycle.paths.data_dir / "friday_wellness.db"
-    user_tips_path = lifecycle.paths.data_dir / "user_tips.json"
-    controller = DesktopController(
-        qt_app=qt_app,
-        backend=backend,
-        search_provider=search_provider,
-        config=lifecycle.config,
-        position_file=position_file,
-        session_state_path=session_state_path,
-        reminder_db_path=reminder_db_path,
-        user_tips_path=user_tips_path,
-    )
-    qt_app.aboutToQuit.connect(controller.shutdown)
-    controller.start()
     try:
+        asyncio.run(lifecycle.startup())
+        backend = lifecycle.get_active_llm()
+        search_provider = lifecycle.get_active_search()
+
+        position_file = lifecycle.paths.data_dir / "desktop_positions.json"
+        session_state_path = lifecycle.paths.data_dir / "session_state.json"
+        reminder_db_path = lifecycle.paths.data_dir / "friday_wellness.db"
+        user_tips_path = lifecycle.paths.data_dir / "user_tips.json"
+        controller = DesktopController(
+            qt_app=qt_app,
+            backend=backend,
+            search_provider=search_provider,
+            config=lifecycle.config,
+            position_file=position_file,
+            session_state_path=session_state_path,
+            reminder_db_path=reminder_db_path,
+            user_tips_path=user_tips_path,
+        )
+        qt_app.aboutToQuit.connect(controller.shutdown)
+        controller.start()
         return int(qt_app.exec())
     finally:
         lock_file.unlock()

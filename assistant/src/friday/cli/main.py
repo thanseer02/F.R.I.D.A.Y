@@ -185,6 +185,20 @@ async def _run_stats_command(config_path: Optional[Path]) -> str:
     return format_stats(stats)
 
 
+def _run_desktop_cli(config_path: Optional[Path], *, restart: bool = False) -> None:
+    """Import Qt desktop entry point lazily and execute it."""
+    try:
+        from friday.desktop.app import launch_desktop
+    except ImportError:
+        _default_output(
+            'PySide6 is not installed. Install desktop support with: pip install -e ".[desktop]"',
+            newline=True,
+        )
+        raise typer.Exit(code=1)
+
+    raise typer.Exit(code=launch_desktop(config_path=config_path, restart=restart))
+
+
 @app.command("desktop")
 def desktop_command(
     config: Optional[Path] = typer.Option(
@@ -202,6 +216,11 @@ def desktop_command(
         False,
         "--remove-autostart",
         help="Remove login autostart entry and exit.",
+    ),
+    restart: bool = typer.Option(
+        False,
+        "--restart",
+        help="Stop any running Friday desktop instance and launch a fresh one.",
     ),
 ) -> None:
     """Launch the native Friday floating desktop character and chat panel."""
@@ -226,16 +245,20 @@ def desktop_command(
             _default_output("No login autostart entry found.", newline=True)
         return
 
-    try:
-        from friday.desktop.app import launch_desktop
-    except ImportError:
-        _default_output(
-            'PySide6 is not installed. Install desktop support with: pip install -e ".[desktop]"',
-            newline=True,
-        )
-        raise typer.Exit(code=1)
+    _run_desktop_cli(config, restart=restart)
 
-    raise typer.Exit(code=launch_desktop(config_path=config))
+
+@app.command("restart")
+def restart_command(
+    config: Optional[Path] = typer.Option(
+        None,
+        "--config",
+        "-c",
+        help="Optional override TOML configuration file.",
+    ),
+) -> None:
+    """Stop any running Friday desktop instance and start a fresh one."""
+    _run_desktop_cli(config, restart=True)
 
 
 @app.command("ui", deprecated=True)

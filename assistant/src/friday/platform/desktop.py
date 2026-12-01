@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from typing import Any
@@ -77,3 +78,48 @@ def get_panel_window_flags(always_on_top: bool = True) -> Any:
     if always_on_top:
         flags |= Qt.WindowType.WindowStaysOnTopHint
     return flags
+
+
+def stop_process_by_pid(pid: int, *, timeout_seconds: float = 3.0) -> bool:
+    """Stop an existing process by PID (SIGTERM/terminate, then kill fallback).
+
+    Returns True if the target process is no longer running (or does not exist).
+    """
+    if pid <= 0 or pid == os.getpid():
+        return False
+
+    try:
+        import psutil
+    except ImportError:
+        return False
+
+    try:
+        proc = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.Error:
+        return False
+
+    try:
+        proc.terminate()
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.AccessDenied:
+        return False
+
+    try:
+        proc.wait(timeout=timeout_seconds)
+        return True
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait(timeout=2.0)
+            return True
+        except psutil.NoSuchProcess:
+            return True
+        except psutil.Error:
+            return False
+    except psutil.Error:
+        return False
