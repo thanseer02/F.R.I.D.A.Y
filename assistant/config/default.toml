@@ -5,6 +5,23 @@ structured_logs = false
 
 [persona]
 name = "Friday"
+user_name = ""
+
+[greetings]
+enabled = true
+on_start = true
+on_quit = true
+bubble_seconds = 6
+returning_after_days = 3
+suggestions = [
+  "Latest news",
+  "Tell me a fun fact",
+  "Help me write something",
+  "Search the web"
+]
+
+[smalltalk]
+enabled = true
 
 [llm]
 keep_alive = "2m"
@@ -61,3 +78,5 @@ start_position = "bottom-right"
 sleep_after_seconds = 120
 reduce_motion = "auto"
 theme = "system"
+greet_on_start = true
+autostart = false

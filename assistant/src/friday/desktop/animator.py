@@ -13,6 +13,7 @@ class CharacterState(str, Enum):
 
     IDLE = "idle"
     HOVER = "hover"
+    WAVE = "wave"
     LISTENING = "listening"
     THINKING = "thinking"
     SEARCHING = "searching"
@@ -55,6 +56,7 @@ class CharacterAnimator:
         *,
         sleep_after_seconds: float = 120.0,
         happy_duration: float = 1.0,
+        wave_duration: float = 1.4,
         error_shake_duration: float = 0.55,
         blink_duration: float = 0.14,
         reduce_motion: bool = False,
@@ -62,6 +64,7 @@ class CharacterAnimator:
     ) -> None:
         self.sleep_after_seconds = max(10.0, float(sleep_after_seconds))
         self.happy_duration = max(0.2, float(happy_duration))
+        self.wave_duration = max(0.2, float(wave_duration))
         self.error_shake_duration = max(0.1, float(error_shake_duration))
         self.blink_duration = max(0.05, float(blink_duration))
         self.reduce_motion = reduce_motion
@@ -167,6 +170,10 @@ class CharacterAnimator:
             self.transition_to(CharacterState.IDLE)
             return False
 
+        if self.state == CharacterState.WAVE and self._elapsed_in_state >= self.wave_duration:
+            self.transition_to(CharacterState.IDLE)
+            return False
+
         if self.state == CharacterState.TALKING:
             self._talk_energy = max(0.25, self._talk_energy - dt_clamped * 1.4)
 
@@ -198,6 +205,10 @@ class CharacterAnimator:
             glow = 0.68
             wave = math.sin(self._phase * 7.5) * 0.45
             bob_y = math.sin(self._phase * 2.5) * 0.04
+        elif self.state == CharacterState.WAVE:
+            glow = 0.78
+            wave = math.sin(self._phase * 10.0) * 0.65
+            bob_y = math.sin(self._phase * 4.5) * 0.06
         elif self.state == CharacterState.LISTENING:
             eye_scale = 1.18
             lean_x = 0.08

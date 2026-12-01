@@ -20,6 +20,8 @@ class SpeechBubble(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
         self._palette = palette
+        self._duration_ms = 6000
+        self._hovered = False
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.hide)
@@ -81,9 +83,21 @@ class SpeechBubble(QWidget):
         self.move(QPoint(x, y))
         self.show()
 
+        self._duration_ms = max(0, int(duration_ms))
         self._hide_timer.stop()
-        if duration_ms > 0:
-            self._hide_timer.start(duration_ms)
+        if self._duration_ms > 0 and not self._hovered:
+            self._hide_timer.start(self._duration_ms)
+
+    def enterEvent(self, event: Any) -> None:
+        self._hovered = True
+        self._hide_timer.stop()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self._hovered = False
+        if self.isVisible() and self._duration_ms > 0:
+            self._hide_timer.start(self._duration_ms)
+        super().leaveEvent(event)
 
     def set_always_on_top(self, always_on_top: bool) -> None:
         """Update always-on-top window flag."""

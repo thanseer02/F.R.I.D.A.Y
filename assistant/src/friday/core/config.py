@@ -31,9 +31,10 @@ class AppSection(BaseModel):
 
 
 class PersonaSection(BaseModel):
-    """Assistant persona settings."""
+    """Assistant persona and user addressing settings."""
 
     name: str = "Friday"
+    user_name: str = ""
 
     @field_validator("name")
     @classmethod
@@ -42,6 +43,30 @@ class PersonaSection(BaseModel):
         if not cleaned:
             raise ValueError("persona.name must be non-empty.")
         return cleaned
+
+
+class GreetingsSection(BaseModel):
+    """Startup/quit greeting and suggestion chip settings."""
+
+    enabled: bool = True
+    on_start: bool = True
+    on_quit: bool = True
+    bubble_seconds: int = Field(default=6, ge=1, le=30)
+    returning_after_days: int = Field(default=3, ge=1)
+    suggestions: list[str] = Field(
+        default_factory=lambda: [
+            "Latest news",
+            "Tell me a fun fact",
+            "Help me write something",
+            "Search the web",
+        ]
+    )
+
+
+class SmalltalkSection(BaseModel):
+    """Instant local small-talk handling settings."""
+
+    enabled: bool = True
 
 
 class LLMSection(BaseModel):
@@ -159,6 +184,8 @@ class DesktopSection(BaseModel):
     sleep_after_seconds: int = Field(default=120, ge=10)
     reduce_motion: bool | str = "auto"
     theme: str = "system"
+    greet_on_start: bool = True
+    autostart: bool = False
 
     @field_validator("theme")
     @classmethod
@@ -174,6 +201,8 @@ class AssistantConfig(BaseModel):
 
     app: AppSection = Field(default_factory=AppSection)
     persona: PersonaSection = Field(default_factory=PersonaSection)
+    greetings: GreetingsSection = Field(default_factory=GreetingsSection)
+    smalltalk: SmalltalkSection = Field(default_factory=SmalltalkSection)
     llm: LLMSection = Field(default_factory=LLMSection)
     plugins: PluginsSection = Field(default_factory=PluginsSection)
     search: SearchSection = Field(default_factory=SearchSection)

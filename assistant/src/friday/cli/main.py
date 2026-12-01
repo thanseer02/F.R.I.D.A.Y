@@ -193,8 +193,39 @@ def desktop_command(
         "-c",
         help="Optional override TOML configuration file.",
     ),
+    install_autostart: bool = typer.Option(
+        False,
+        "--install-autostart",
+        help="Install optional login autostart entry and exit.",
+    ),
+    remove_autostart: bool = typer.Option(
+        False,
+        "--remove-autostart",
+        help="Remove login autostart entry and exit.",
+    ),
 ) -> None:
     """Launch the native Friday floating desktop character and chat panel."""
+    if install_autostart and remove_autostart:
+        _default_output("Pass either --install-autostart or --remove-autostart, not both.", newline=True)
+        raise typer.Exit(code=2)
+
+    if install_autostart:
+        from friday.platform.autostart import get_autostart_manager
+
+        created = get_autostart_manager().enable()
+        _default_output(f"Installed login autostart at: {created}", newline=True)
+        return
+
+    if remove_autostart:
+        from friday.platform.autostart import get_autostart_manager
+
+        removed = get_autostart_manager().disable()
+        if removed is not None:
+            _default_output(f"Removed login autostart: {removed}", newline=True)
+        else:
+            _default_output("No login autostart entry found.", newline=True)
+        return
+
     try:
         from friday.desktop.app import launch_desktop
     except ImportError:

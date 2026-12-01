@@ -124,6 +124,14 @@ class ChatPanel(QWidget):
         self._chat_view.setOpenExternalLinks(True)
         root_layout.addWidget(self._chat_view, stretch=1)
 
+        # Suggestion chips shown under greeting until first user message
+        self._chips_wrap = QWidget(self._root)
+        self._chips_layout = QHBoxLayout(self._chips_wrap)
+        self._chips_layout.setContentsMargins(0, 0, 0, 0)
+        self._chips_layout.setSpacing(4)
+        self._chips_wrap.hide()
+        root_layout.addWidget(self._chips_wrap)
+
         # Input row
         input_row = QHBoxLayout()
         input_row.setSpacing(6)
@@ -190,7 +198,41 @@ class ChatPanel(QWidget):
         self._streaming_text = ""
         self._streaming_sources = []
         self._search_pill.hide()
+        self._clear_chips()
         self._render_messages()
+
+    def _clear_chips(self) -> None:
+        while self._chips_layout.count():
+            item = self._chips_layout.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.deleteLater()
+        self._chips_wrap.hide()
+
+    def show_greeting(self, greeting_text: str, suggestions: list[str]) -> None:
+        """Display UI-only startup greeting and clickable suggestion chips."""
+        if self._messages:
+            return
+        self._messages.append(
+            {"role": "assistant", "content": greeting_text, "sources": [], "ui_only": True}
+        )
+        self._clear_chips()
+        for label in suggestions[:4]:
+            btn = QPushButton(label, self._chips_wrap)
+            btn.setToolTip(f"Send: {label}")
+            btn.clicked.connect(lambda _checked=False, text=label: self._submit_suggestion(text))
+            self._chips_layout.addWidget(btn)
+        if suggestions:
+            self._chips_wrap.show()
+        self._render_messages()
+
+    def _submit_suggestion(self, text: str) -> None:
+        if self._is_streaming:
+            return
+        self._clear_chips()
+        self.add_user_message(text)
+        self.set_streaming(True)
+        self.message_submitted.emit(text)
 
     def _on_submit(self) -> None:
         if self._is_streaming:
@@ -199,6 +241,7 @@ class ChatPanel(QWidget):
         if not text:
             return
         self._input.clear()
+        self._clear_chips()
         self.add_user_message(text)
         self.set_streaming(True)
         self.message_submitted.emit(text)

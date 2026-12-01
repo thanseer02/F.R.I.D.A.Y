@@ -358,8 +358,8 @@ class CharacterWidget(QWidget):
             painter.setBrush(eye_color)
             painter.drawRoundedRect(QRectF(cx - mw / 2.0, cy + r * 0.14, mw, mh), 2.0, 2.0)
 
-        # Hover small wave fin
-        if pose.state == CharacterState.HOVER:
+        # Hover / greeting small wave fin
+        if pose.state in {CharacterState.HOVER, CharacterState.WAVE}:
             painter.save()
             painter.translate(cx + r * 0.92, cy + r * 0.15)
             painter.rotate(math.degrees(pose.wave_angle) - 20.0)

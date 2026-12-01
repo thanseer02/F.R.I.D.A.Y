@@ -1,4 +1,4 @@
-"""Offscreen Qt smoke test for DesktopController, widgets, and one fake chat turn."""
+"""Offscreen Qt smoke test for DesktopController, greetings, chat turn, and goodbye."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
 
 from friday.core.config import AssistantConfig
+from friday.core.session_state import load_session_state
 from friday.desktop.animator import CharacterState
 from friday.desktop.app import DesktopController
 from friday.interfaces.llm import ChatMessage, LLMBackend
@@ -36,14 +37,17 @@ class SmokeFakeBackend(LLMBackend):
         self.unloaded = True
 
 
-def test_desktop_offscreen_smoke_chat_turn_and_close(tmp_path) -> None:
+def test_desktop_offscreen_smoke_greeting_chat_turn_and_goodbye(tmp_path) -> None:
     qt_app = QApplication.instance() or QApplication([])
     backend = SmokeFakeBackend()
+    state_path = tmp_path / "session_state.json"
+
     controller = DesktopController(
         qt_app=qt_app,
         backend=backend,
         config=AssistantConfig(),
         position_file=tmp_path / "positions.json",
+        session_state_path=state_path,
     )
 
     finished_turns: list[dict] = []
@@ -52,12 +56,20 @@ def test_desktop_offscreen_smoke_chat_turn_and_close(tmp_path) -> None:
     controller.worker.start()
     try:
         controller.character.show()
+        greeting = controller.greeting_controller.trigger_startup_greeting()
+        assert greeting is not None
+        assert controller.animator.state == CharacterState.WAVE
+        assert controller.bubble.isVisible()
+        assert controller.panel._chips_wrap.isHidden() is False
+        # UI greeting is NOT added to LLM conversation history
+        assert len(controller.worker.engine.get_history()) == 1
+
         controller.toggle_panel()
         assert controller.panel.isVisible()
 
-        controller.panel.add_user_message("hi")
+        controller.panel.add_user_message("explain gravity")
         controller.panel.set_streaming(True)
-        controller._on_message_submitted("hi")
+        controller._on_message_submitted("explain gravity")
 
         loop = QEventLoop()
         poll = QTimer()
@@ -77,6 +89,14 @@ def test_desktop_offscreen_smoke_chat_turn_and_close(tmp_path) -> None:
         assert len(finished_turns) == 1
         assert controller.animator.state in {CharacterState.HAPPY, CharacterState.IDLE}
         assert "Hi from Friday!" in controller.panel._chat_view.toPlainText()
+
+        # Trigger goodbye wave & bubble and persist session_state
+        completed = []
+        controller.character.show()
+        controller.greeting_controller.trigger_goodbye(lambda: completed.append(True))
+        assert controller.animator.state == CharacterState.WAVE
+        assert controller.bubble.isVisible()
+        assert load_session_state(state_path).first_run is False
 
         controller.hide_all()
         assert controller.animator.paused is True

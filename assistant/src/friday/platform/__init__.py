@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from friday.platform.autostart import AutostartManager, get_autostart_manager
+from friday.platform.autostart import (
+    AutostartManager,
+    get_autostart_manager,
+    get_os_user_first_name,
+)
 from friday.platform.desktop import (
     configure_os_app_behavior,
     get_character_window_flags,
@@ -19,6 +23,7 @@ __all__ = [
     "get_app_paths",
     "get_autostart_manager",
     "get_character_window_flags",
+    "get_os_user_first_name",
     "get_panel_window_flags",
     "get_process_rss_mb",
     "is_os_reduce_motion_enabled",

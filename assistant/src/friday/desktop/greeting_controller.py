@@ -1,0 +1,146 @@
+"""Desktop greeting controller: startup wave/bubble/panel greeting & quit goodbye."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QTimer
+
+from friday.core.config import AssistantConfig
+from friday.core.greetings import (
+    Greeting,
+    goodbye_message,
+    resolve_user_name,
+    startup_greeting,
+)
+from friday.core.session_state import SessionState, load_session_state, save_session_state
+from friday.desktop.animator import CharacterState
+from friday.desktop.bubble import SpeechBubble
+from friday.desktop.character import CharacterWidget
+from friday.desktop.chat_panel import ChatPanel
+
+
+class GreetingController(QObject):
+    """Coordinates startup greeting, goodbye bubble, and tiny session_state persistence."""
+
+    def __init__(
+        self,
+        *,
+        config: AssistantConfig,
+        character: CharacterWidget,
+        panel: ChatPanel,
+        bubble: SpeechBubble,
+        session_state_path: Path,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._config = config
+        self._character = character
+        self._panel = panel
+        self._bubble = bubble
+        self._state_path = session_state_path
+        self._state: SessionState = load_session_state(session_state_path)
+        self._user_name = resolve_user_name(config.persona.user_name)
+        self._last_variant_id: str | None = self._state.last_greeting_variant
+        self._goodbye_started = False
+
+        self._startup_timer = QTimer(self)
+        self._startup_timer.setSingleShot(True)
+        self._startup_timer.setInterval(500)
+        self._startup_timer.timeout.connect(self.trigger_startup_greeting)
+
+        self._quit_timer = QTimer(self)
+        self._quit_timer.setSingleShot(True)
+        self._quit_timer.setInterval(1200)
+
+    def schedule_startup_greeting(self) -> None:
+        """Schedule the startup greeting 500 ms after the character window is visible."""
+        if (
+            self._config.greetings.enabled
+            and self._config.greetings.on_start
+            and self._config.desktop.greet_on_start
+        ):
+            self._startup_timer.start()
+
+    def trigger_startup_greeting(self, now: datetime | None = None) -> Greeting | None:
+        """Show startup greeting in bubble & panel (UI-only) and play wave animation."""
+        if not (
+            self._config.greetings.enabled
+            and self._config.greetings.on_start
+            and self._config.desktop.greet_on_start
+        ):
+            return None
+
+        greeting = startup_greeting(
+            now=now or datetime.now(),
+            user_name=self._user_name,
+            last_seen=self._state.last_seen,
+            first_run=self._state.first_run,
+            last_variant=self._state.last_greeting_variant,
+            suggestions=self._config.greetings.suggestions,
+            returning_after_days=self._config.greetings.returning_after_days,
+            persona_name=self._config.persona.name,
+        )
+        self._last_variant_id = greeting.variant_id
+
+        self._character.set_state(CharacterState.WAVE)
+        self._bubble.show_message(
+            greeting.text,
+            self._character.frameGeometry(),
+            duration_ms=self._config.greetings.bubble_seconds * 1000,
+        )
+        self._panel.show_greeting(greeting.text, greeting.suggestions)
+        return greeting
+
+    def persist_state(self, now: datetime | None = None) -> None:
+        """Persist session state (< 1 KB) to disk on quit."""
+        current = now or datetime.now()
+        updated = SessionState(
+            first_run=False,
+            last_seen=current.isoformat(),
+            last_greeting_variant=self._last_variant_id,
+        )
+        save_session_state(self._state_path, updated)
+        self._state = updated
+
+    def trigger_goodbye(
+        self,
+        on_complete: Callable[[], None],
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        """Save session state, show brief goodbye wave/bubble, then invoke ``on_complete``."""
+        if self._goodbye_started:
+            return
+        self._goodbye_started = True
+        self._startup_timer.stop()
+        self.persist_state(now=now)
+
+        if (
+            self._config.greetings.enabled
+            and self._config.greetings.on_quit
+            and self._character.isVisible()
+        ):
+            bye_text = goodbye_message(
+                now=now or datetime.now(),
+                user_name=self._user_name,
+                persona_name=self._config.persona.name,
+            )
+            self._character.set_state(CharacterState.WAVE)
+            self._bubble.show_message(
+                bye_text,
+                self._character.frameGeometry(),
+                duration_ms=1200,
+            )
+            self._quit_timer.timeout.connect(on_complete)
+            self._quit_timer.start()
+            return
+
+        on_complete()
+
+    def stop_timers(self) -> None:
+        """Cancel any pending single-shot timers."""
+        self._startup_timer.stop()
+        self._quit_timer.stop()

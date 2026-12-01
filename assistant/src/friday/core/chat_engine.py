@@ -11,6 +11,7 @@ from typing import Any, Literal
 from friday.core.cache import SearchCache
 from friday.core.config import AssistantConfig, build_system_prompt
 from friday.core.conversation import ConversationManager
+from friday.core.greetings import match_smalltalk, resolve_user_name
 from friday.core.grounding import build_grounded_messages
 from friday.core.query_rewriter import rewrite_query
 from friday.core.router import route_message
@@ -205,6 +206,36 @@ class ChatEngine:
         if not stripped:
             yield ChatEvent(type="done", data={"reply": "", "elapsed": 0.0, "tokens_per_sec": 0.0})
             return
+
+        if self.config.smalltalk.enabled:
+            user_name = resolve_user_name(self.config.persona.user_name)
+            st_match = match_smalltalk(
+                stripped,
+                user_name=user_name,
+                persona_name=self.persona_name,
+            )
+            if st_match is not None:
+                yield ChatEvent(
+                    type="status",
+                    data={
+                        "phase": "smalltalk",
+                        "animation": st_match.animation,
+                        "intent": st_match.intent,
+                    },
+                )
+                yield ChatEvent(type="token", data={"text": st_match.reply})
+                self.conversation.add_user_message(stripped)
+                self.conversation.add_assistant_message(st_match.reply)
+                yield ChatEvent(
+                    type="done",
+                    data={
+                        "reply": st_match.reply,
+                        "elapsed": 0.0,
+                        "tokens_per_sec": 0.0,
+                        "smalltalk": True,
+                    },
+                )
+                return
 
         if not web_search or self.search_provider is None:
             route = "CHAT"

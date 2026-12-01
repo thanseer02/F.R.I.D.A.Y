@@ -88,6 +88,13 @@ Launch the native floating desktop character and chat panel (requires `pip insta
 friday desktop
 ```
 
+Optional login autostart (off by default):
+
+```bash
+friday desktop --install-autostart
+friday desktop --remove-autostart
+```
+
 Start CLI chat with per-reply timing, tokens per second, RAM usage, and error details:
 
 ```bash

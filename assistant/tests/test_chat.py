@@ -67,7 +67,7 @@ class FakeSearchProvider(SearchProvider):
 @pytest.mark.asyncio
 async def test_chat_loop_streams_and_unloads_with_fake_backend() -> None:
     backend = FakeBackend(("Hi ", "there!"))
-    prompts = iter(["Hello Friday", "exit"])
+    prompts = iter(["Explain asyncio", "exit"])
     outputs: list[str] = []
 
     async def fake_input(_prompt: str) -> str:
@@ -89,10 +89,10 @@ async def test_chat_loop_streams_and_unloads_with_fake_backend() -> None:
         role="system",
         content=build_system_prompt("Friday"),
     )
-    assert sent_messages[1] == ChatMessage(role="user", content="Hello Friday")
+    assert sent_messages[1] == ChatMessage(role="user", content="Explain asyncio")
     assert history == [
         ChatMessage(role="system", content=build_system_prompt("Friday")),
-        ChatMessage(role="user", content="Hello Friday"),
+        ChatMessage(role="user", content="Explain asyncio"),
         ChatMessage(role="assistant", content="Hi there!"),
     ]
     rendered = "".join(outputs)
@@ -103,7 +103,7 @@ async def test_chat_loop_streams_and_unloads_with_fake_backend() -> None:
 @pytest.mark.asyncio
 async def test_persona_name_from_config_appears_in_system_prompt() -> None:
     backend = FakeBackend(("Ready.",))
-    prompts = iter(["hey", "exit"])
+    prompts = iter(["explain gravity", "exit"])
     outputs: list[str] = []
     cfg = AssistantConfig(persona=PersonaSection(name="Friday-Test"))
 
@@ -138,7 +138,7 @@ async def test_chat_loop_integration_with_search_grounding_and_clean_history() -
             )
         ]
     )
-    prompts = iter(["hi", "what is the latest Python release?", "exit"])
+    prompts = iter(["explain python decorators", "what is the latest Python release?", "exit"])
     outputs: list[str] = []
 
     async def fake_input(_prompt: str) -> str:
@@ -174,7 +174,7 @@ async def test_chat_loop_integration_with_search_grounding_and_clean_history() -
     # History contains ONLY system prompt + plain user questions and answers (never search dump).
     assert history == [
         ChatMessage(role="system", content=build_system_prompt("Friday")),
-        ChatMessage(role="user", content="hi"),
+        ChatMessage(role="user", content="explain python decorators"),
         ChatMessage(role="assistant", content="Python 3.13 added free-threading [1]."),
         ChatMessage(role="user", content="what is the latest Python release?"),
         ChatMessage(role="assistant", content="Python 3.13 added free-threading [1]."),

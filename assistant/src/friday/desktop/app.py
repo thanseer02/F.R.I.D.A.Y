@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QLockFile, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication
 
 from friday.core.config import AssistantConfig
@@ -15,6 +16,7 @@ from friday.desktop.animator import CharacterAnimator, CharacterState
 from friday.desktop.bubble import SpeechBubble
 from friday.desktop.character import CharacterWidget
 from friday.desktop.chat_panel import ChatPanel
+from friday.desktop.greeting_controller import GreetingController
 from friday.desktop.theme import resolve_theme
 from friday.desktop.tray import TrayManager
 from friday.desktop.worker import ChatWorker
@@ -34,10 +36,12 @@ class DesktopController:
         search_provider: SearchProvider | None = None,
         config: AssistantConfig | None = None,
         position_file: Path | None = None,
+        session_state_path: Path | None = None,
     ) -> None:
         self.qt_app = qt_app
         self.config = config or AssistantConfig()
         self.palette = resolve_theme(self.config.desktop.theme, qt_app)
+        self._last_smalltalk_anim: CharacterState | None = None
 
         rm_cfg = self.config.desktop.reduce_motion
         reduce_motion = (
@@ -74,6 +78,18 @@ class DesktopController:
             always_on_top=self.config.desktop.always_on_top,
         )
         self.tray = TrayManager(self.palette)
+        self.greeting_controller = GreetingController(
+            config=self.config,
+            character=self.character,
+            panel=self.panel,
+            bubble=self.bubble,
+            session_state_path=session_state_path or Path("session_state.json"),
+        )
+
+        self._quit_shortcut_char = QShortcut(QKeySequence.StandardKey.Quit, self.character)
+        self._quit_shortcut_char.activated.connect(self.request_quit)
+        self._quit_shortcut_panel = QShortcut(QKeySequence.StandardKey.Quit, self.panel)
+        self._quit_shortcut_panel.activated.connect(self.request_quit)
 
         self._typing_idle_timer = QTimer()
         self._typing_idle_timer.setSingleShot(True)
@@ -90,7 +106,7 @@ class DesktopController:
         self.character.search_toggled.connect(self.worker.set_web_search_enabled)
         self.character.always_on_top_toggled.connect(self._on_always_on_top_changed)
         self.character.hide_requested.connect(self.hide_all)
-        self.character.quit_requested.connect(self.quit)
+        self.character.quit_requested.connect(self.request_quit)
         self.character.position_changed.connect(self._reanchor_popups)
 
         # Panel interactions
@@ -110,13 +126,14 @@ class DesktopController:
         # Tray
         self.tray.toggle_requested.connect(self.toggle_visibility)
         self.tray.new_chat_requested.connect(self.new_chat)
-        self.tray.quit_requested.connect(self.quit)
+        self.tray.quit_requested.connect(self.request_quit)
 
     def start(self) -> None:
         """Start worker thread, show character & tray, and run initial status check."""
         self.worker.start()
         self.character.show()
         self.tray.show()
+        self.greeting_controller.schedule_startup_greeting()
         self.worker.check_status()
 
     def toggle_panel(self) -> None:
@@ -169,6 +186,7 @@ class DesktopController:
 
     def _on_message_submitted(self, text: str) -> None:
         self._typing_idle_timer.stop()
+        self._last_smalltalk_anim = None
         self.bubble.hide()
         self.character.set_state(CharacterState.THINKING)
         self.worker.send_message(text)
@@ -184,8 +202,21 @@ class DesktopController:
                 self.bubble.show_message(pill, self.character.frameGeometry(), duration_ms=4000)
         elif phase == "fallback":
             self.panel.set_search_status(msg)
+        elif phase == "smalltalk":
+            anim_name = str(data.get("animation") or "happy").lower()
+            target = (
+                CharacterState.WAVE
+                if anim_name == "wave"
+                else CharacterState.HAPPY
+                if anim_name == "happy"
+                else CharacterState.IDLE
+            )
+            self._last_smalltalk_anim = target
 
     def _on_worker_token(self, token: str) -> None:
+        if self._last_smalltalk_anim is not None:
+            self.character.set_state(self._last_smalltalk_anim)
+            return
         self.character.notify_token()
         self.panel.append_token(token)
 
@@ -194,6 +225,17 @@ class DesktopController:
 
     def _on_worker_finished(self, data: dict[str, Any]) -> None:
         cancelled = bool(data.get("cancelled", False))
+        if data.get("smalltalk"):
+            # Panel wasn't fed tokens directly if we returned early in _on_worker_token
+            self.panel.append_token(str(data.get("reply") or ""))
+            reply = self.panel.finish_turn(cancelled=False)
+            target = self._last_smalltalk_anim or CharacterState.HAPPY
+            self._last_smalltalk_anim = None
+            self.character.set_state(target)
+            if not self.panel.isVisible() and reply:
+                self.bubble.show_message(reply.splitlines()[0], self.character.frameGeometry(), duration_ms=5000)
+            return
+
         reply = self.panel.finish_turn(cancelled=cancelled)
         if cancelled:
             self.character.set_state(CharacterState.IDLE)
@@ -237,9 +279,15 @@ class DesktopController:
                     is_error=True,
                 )
 
+    def request_quit(self) -> None:
+        """Trigger goodbye wave/bubble and persist state, then exit."""
+        self.greeting_controller.trigger_goodbye(self.quit)
+
     def shutdown(self) -> None:
-        """Stop timers, worker thread, and tray icon cleanly."""
+        """Stop timers, persist session state, shut down worker, and hide tray cleanly."""
         self._typing_idle_timer.stop()
+        self.greeting_controller.stop_timers()
+        self.greeting_controller.persist_state()
         self.character.set_paused(True)
         self.tray.hide()
         self.worker.shutdown()
@@ -269,12 +317,14 @@ def launch_desktop(config_path: Path | None = None) -> int:
         return 1
 
     position_file = lifecycle.paths.data_dir / "desktop_positions.json"
+    session_state_path = lifecycle.paths.data_dir / "session_state.json"
     controller = DesktopController(
         qt_app=qt_app,
         backend=backend,
         search_provider=search_provider,
         config=lifecycle.config,
         position_file=position_file,
+        session_state_path=session_state_path,
     )
     qt_app.aboutToQuit.connect(controller.shutdown)
     controller.start()
