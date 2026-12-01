@@ -1,9 +1,83 @@
-"""Light and dark color palettes following OS appearance for Friday desktop."""
+"""Light/dark palettes and single-scale compact stylesheet builders for Friday desktop."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+
+PANEL_MIN_WIDTH = 260
+PANEL_MAX_WIDTH = 480
+PANEL_MIN_HEIGHT = 300
+PANEL_MAX_HEIGHT = 640
+PANEL_DEFAULT_WIDTH = 300
+PANEL_DEFAULT_HEIGHT = 380
+
+
+def clamp_panel_size(width: int, height: int) -> tuple[int, int]:
+    """Clamp panel dimensions within [260x300, 480x640]."""
+    w = max(PANEL_MIN_WIDTH, min(PANEL_MAX_WIDTH, int(width)))
+    h = max(PANEL_MIN_HEIGHT, min(PANEL_MAX_HEIGHT, int(height)))
+    return w, h
+
+
+@dataclass(frozen=True, slots=True)
+class PanelMetrics:
+    """Computed UI sizes derived from a single ``scale`` and ``base_font_size``."""
+
+    scale: float
+    font_size: int
+    chip_font_size: int
+    source_font_size: int
+    code_font_size: int
+    header_height: int
+    outer_margin: int
+    layout_spacing: int
+    bubble_pad_y: int
+    bubble_pad_x: int
+    bubble_radius: int
+    message_spacing: int
+    input_min_height: int
+    input_max_height: int
+    send_btn_size: int
+    icon_btn_size: int
+    stats_bar_height: int
+    scrollbar_width: int
+    mini_width: int
+    mini_height: int
+
+    @classmethod
+    def from_config(
+        cls,
+        *,
+        font_size: int = 12,
+        scale: float = 1.0,
+    ) -> PanelMetrics:
+        """Compute scaled compact metrics with safe tap targets (>= 24 px)."""
+        s = max(0.75, min(1.5, float(scale)))
+        base_f = max(10, min(18, int(font_size)))
+        scaled_f = max(10, round(base_f * s))
+        return cls(
+            scale=s,
+            font_size=scaled_f,
+            chip_font_size=max(9, round((base_f - 1) * s)),
+            source_font_size=max(9, round((base_f - 1) * s)),
+            code_font_size=max(9, round((base_f - 1) * s)),
+            header_height=max(26, round(32 * s)),
+            outer_margin=max(5, round(8 * s)),
+            layout_spacing=max(4, round(6 * s)),
+            bubble_pad_y=max(4, round(6 * s)),
+            bubble_pad_x=max(6, round(10 * s)),
+            bubble_radius=max(6, round(10 * s)),
+            message_spacing=max(4, round(6 * s)),
+            input_min_height=max(28, round(32 * s)),
+            input_max_height=max(56, round(72 * s)),
+            send_btn_size=max(24, round(28 * s)),
+            icon_btn_size=max(24, round(24 * s)),
+            stats_bar_height=max(4, round(6 * s)),
+            scrollbar_width=max(4, round(6 * s)),
+            mini_width=clamp_panel_size(round(300 * s), PANEL_MIN_HEIGHT)[0],
+            mini_height=max(42, round(48 * s)),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,46 +166,62 @@ def resolve_theme(preference: str = "system", app: Any | None = None) -> ThemePa
     return DARK_PALETTE
 
 
-def build_panel_stylesheet(p: ThemePalette) -> str:
-    """Build Qt stylesheet for the compact desktop chat panel."""
+def build_panel_stylesheet(p: ThemePalette, metrics: PanelMetrics | None = None) -> str:
+    """Build compact Qt stylesheet driven by ``PanelMetrics``."""
+    m = metrics or PanelMetrics.from_config()
+    sb_w = m.scrollbar_width
+    sb_r = max(2, sb_w // 2)
+    send_r = m.send_btn_size // 2
+    chip_py = max(2, round(3 * m.scale))
+    chip_px = max(6, round(8 * m.scale))
+    btn_py = max(4, round(5 * m.scale))
+    btn_px = max(8, round(10 * m.scale))
+    title_font = max(11, m.font_size + 1)
+    status_font = max(9, m.font_size - 2)
+    pill_font = max(9, m.chip_font_size)
+
     return f"""
     QFrame#PanelRoot {{
         background-color: {p.surface};
         border: 1px solid {p.border};
-        border-radius: 16px;
+        border-radius: 12px;
+    }}
+    QFrame#PanelHeader {{
+        background-color: transparent;
+        border: none;
     }}
     QLabel#PanelTitle {{
         color: {p.text};
-        font-size: 14px;
+        font-size: {title_font}px;
         font-weight: 700;
     }}
     QLabel#PanelStatus {{
         color: {p.text_muted};
-        font-size: 11px;
+        font-size: {status_font}px;
     }}
     QLabel#SearchPill {{
         background-color: {p.surface_alt};
         border: 1px solid {p.border};
-        border-radius: 10px;
+        border-radius: 8px;
         color: {p.accent};
-        padding: 4px 10px;
-        font-size: 11px;
+        padding: 3px 8px;
+        font-size: {pill_font}px;
     }}
     QTextBrowser#ChatView {{
         background-color: {p.bg};
         border: 1px solid {p.border};
-        border-radius: 12px;
+        border-radius: 10px;
         color: {p.text};
-        padding: 8px;
-        font-size: 13px;
+        padding: 4px;
+        font-size: {m.font_size}px;
     }}
     QPlainTextEdit#PromptInput {{
         background-color: {p.bg};
         border: 1px solid {p.border};
-        border-radius: 12px;
+        border-radius: 10px;
         color: {p.text};
-        padding: 8px;
-        font-size: 13px;
+        padding: 4px 8px;
+        font-size: {m.font_size}px;
     }}
     QPlainTextEdit#PromptInput:focus {{
         border: 1px solid {p.accent};
@@ -140,22 +230,84 @@ def build_panel_stylesheet(p: ThemePalette) -> str:
         background-color: {p.surface_alt};
         color: {p.text};
         border: 1px solid {p.border};
-        border-radius: 10px;
-        padding: 6px 12px;
-        font-size: 12px;
+        border-radius: 8px;
+        padding: {btn_py}px {btn_px}px;
+        font-size: {m.chip_font_size}px;
         font-weight: 600;
     }}
     QPushButton:hover {{
         border-color: {p.accent};
     }}
+    QPushButton#HeaderIconBtn {{
+        background-color: transparent;
+        border: none;
+        border-radius: 6px;
+        padding: 2px;
+    }}
+    QPushButton#HeaderIconBtn:hover {{
+        background-color: {p.surface_alt};
+    }}
+    QPushButton#ChipBtn, QPushButton#ChipMoreBtn {{
+        background-color: {p.surface_alt};
+        color: {p.text};
+        border: 1px solid {p.border};
+        border-radius: 10px;
+        padding: {chip_py}px {chip_px}px;
+        font-size: {m.chip_font_size}px;
+        font-weight: 500;
+    }}
+    QPushButton#ChipBtn:hover, QPushButton#ChipMoreBtn:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
     QPushButton#SendButton {{
         background-color: {p.user_bubble};
         color: {p.user_text};
         border: none;
+        border-radius: {send_r}px;
+        padding: 0px;
     }}
     QPushButton#StopButton {{
         background-color: {p.danger};
         color: #ffffff;
         border: none;
+        border-radius: {send_r}px;
+        padding: 0px;
+    }}
+    QScrollBar:vertical {{
+        background: transparent;
+        width: {sb_w}px;
+        margin: 2px 0px;
+    }}
+    QScrollBar::handle:vertical {{
+        background: transparent;
+        border-radius: {sb_r}px;
+        min-height: 20px;
+    }}
+    QScrollBar::handle:vertical:hover, QAbstractScrollArea:hover QScrollBar::handle:vertical {{
+        background: {p.border};
+    }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+        height: 0px;
+        background: transparent;
+    }}
+    QScrollBar:horizontal {{
+        background: transparent;
+        height: {sb_w}px;
+        margin: 0px 2px;
+    }}
+    QScrollBar::handle:horizontal {{
+        background: transparent;
+        border-radius: {sb_r}px;
+        min-width: 20px;
+    }}
+    QScrollBar::handle:horizontal:hover {{
+        background: {p.border};
+    }}
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+        width: 0px;
+        background: transparent;
     }}
     """

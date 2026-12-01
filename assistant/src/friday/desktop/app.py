@@ -10,7 +10,7 @@ from PySide6.QtCore import QLockFile, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication
 
-from friday.core.config import AssistantConfig
+from friday.core.config import AssistantConfig, save_panel_config
 from friday.core.lifecycle import AppLifecycle
 from friday.core.reminders.store import ReminderStore
 from friday.core.reminders.tips import TipLibrary
@@ -49,9 +49,11 @@ class DesktopController:
         session_state_path: Path | None = None,
         reminder_db_path: Path | None = None,
         user_tips_path: Path | None = None,
+        user_config_path: Path | None = None,
     ) -> None:
         self.qt_app = qt_app
         self.config = config or AssistantConfig()
+        self._user_config_path = user_config_path
         self.palette = resolve_theme(self.config.desktop.theme, qt_app)
         self._last_smalltalk_anim: CharacterState | None = None
         self._last_user_text: str = ""
@@ -92,12 +94,19 @@ class DesktopController:
             position_file=position_file,
             start_position=self.config.desktop.start_position,
         )
+        p_cfg = self.config.desktop.panel
         self.panel = ChatPanel(
             self.palette,
             persona_name=self.config.persona.name,
             always_on_top=self.config.desktop.always_on_top,
             history_samples=self.config.stats.history_samples,
             high_memory_percent=self.config.stats.high_memory_percent,
+            panel_width=p_cfg.width,
+            panel_height=p_cfg.height,
+            font_size=p_cfg.font_size,
+            scale=p_cfg.scale,
+            mini_mode=p_cfg.mini_mode,
+            opacity=p_cfg.opacity,
         )
         self.bubble = SpeechBubble(
             self.palette,
@@ -140,6 +149,12 @@ class DesktopController:
         self._typing_idle_timer.setInterval(1200)
         self._typing_idle_timer.timeout.connect(self._on_typing_paused)
 
+        self._pending_panel_size: tuple[int, int] | None = None
+        self._save_panel_timer = QTimer()
+        self._save_panel_timer.setSingleShot(True)
+        self._save_panel_timer.setInterval(350)
+        self._save_panel_timer.timeout.connect(self._flush_panel_config)
+
         self._wire_signals()
 
     def _wire_signals(self) -> None:
@@ -163,6 +178,10 @@ class DesktopController:
         self.panel.stop_requested.connect(self.worker.stop_generation)
         self.panel.new_chat_requested.connect(self.new_chat)
         self.panel.typing_activity.connect(self._on_typing_activity)
+        self.panel.size_changed.connect(self._on_panel_size_changed)
+        self.panel.mini_mode_changed.connect(self._on_mini_mode_changed)
+        self.panel.closed.connect(self._on_panel_closed)
+        self.bubble.expand_requested.connect(self._expand_from_mini_bubble)
         self.panel.stats_view.visibility_changed.connect(self._on_stats_visibility_changed)
         self.panel.stats_view.free_memory_requested.connect(self.worker.free_ollama_memory)
         self.panel.stats_view.high_memory_warning.connect(self._on_high_memory_warning)
@@ -342,8 +361,13 @@ class DesktopController:
                 target = self._last_smalltalk_anim or CharacterState.HAPPY
             self._last_smalltalk_anim = None
             self.character.set_state(target)
-            if not self.panel.isVisible() and reply:
-                self.bubble.show_message(reply.splitlines()[0], self.character.frameGeometry(), duration_ms=5000)
+            if (not self.panel.isVisible() or self.panel.is_mini_mode) and reply:
+                self.bubble.show_message(
+                    reply,
+                    self.character.frameGeometry(),
+                    duration_ms=6500,
+                    allow_expand=True,
+                )
             return
 
         reply = self.panel.finish_turn(cancelled=cancelled)
@@ -365,9 +389,13 @@ class DesktopController:
                 else CharacterState.HAPPY
             )
         self.character.set_state(target)
-        if not self.panel.isVisible() and reply:
-            first_line = reply.splitlines()[0]
-            self.bubble.show_message(first_line, self.character.frameGeometry(), duration_ms=5000)
+        if (not self.panel.isVisible() or self.panel.is_mini_mode) and reply:
+            self.bubble.show_message(
+                reply,
+                self.character.frameGeometry(),
+                duration_ms=6500,
+                allow_expand=True,
+            )
 
     def _on_worker_error(self, message: str) -> None:
         self.panel.show_error(message)
@@ -403,6 +431,38 @@ class DesktopController:
                     is_error=True,
                 )
 
+    def _on_panel_size_changed(self, width: int, height: int) -> None:
+        self._pending_panel_size = (width, height)
+        self._save_panel_timer.start()
+
+    def _on_mini_mode_changed(self, enabled: bool) -> None:
+        if self._user_config_path is None:
+            return
+        w, h = self.panel._full_size
+        save_panel_config(self._user_config_path, width=w, height=h, mini_mode=enabled)
+
+    def _on_panel_closed(self) -> None:
+        if self.config.desktop.panel.auto_mini and not self.panel.is_mini_mode:
+            self.panel.set_mini_mode(True)
+
+    def _expand_from_mini_bubble(self) -> None:
+        self.panel.set_mini_mode(False)
+        self.panel.anchor_near(self.character.frameGeometry())
+        self.panel.show()
+        self.panel.raise_()
+
+    def _flush_panel_config(self) -> None:
+        if self._user_config_path is None or self._pending_panel_size is None:
+            return
+        w, h = self._pending_panel_size
+        self._pending_panel_size = None
+        save_panel_config(
+            self._user_config_path,
+            width=w,
+            height=h,
+            mini_mode=self.panel.is_mini_mode,
+        )
+
     def request_quit(self) -> None:
         """Trigger goodbye wave/bubble and persist state, then exit."""
         self.greeting_controller.trigger_goodbye(self.quit)
@@ -410,6 +470,9 @@ class DesktopController:
     def shutdown(self) -> None:
         """Stop timers, persist session state, shut down worker, and hide tray cleanly."""
         self._typing_idle_timer.stop()
+        if self._save_panel_timer.isActive():
+            self._save_panel_timer.stop()
+        self._flush_panel_config()
         self.stats_sampler.stop()
         self.reminder_controller.stop()
         self.greeting_controller.stop_timers()
@@ -485,6 +548,7 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
             session_state_path=session_state_path,
             reminder_db_path=reminder_db_path,
             user_tips_path=user_tips_path,
+            user_config_path=config_path or lifecycle.paths.user_config_file,
         )
         qt_app.aboutToQuit.connect(controller.shutdown)
         controller.start()

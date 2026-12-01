@@ -89,6 +89,15 @@ gesture_while_talking = true
 mouth_sync = true
 reduce_motion = false
 
+[desktop.panel]
+width = 300
+height = 380
+font_size = 12
+scale = 1.0
+mini_mode = false
+auto_mini = false
+opacity = 1.0
+
 [stats]
 enabled = true
 interval_seconds = 2

@@ -29,7 +29,7 @@ from friday.core.reminders.models import (
     Reminder,
     WaterProgress,
 )
-from friday.desktop.theme import ThemePalette
+from friday.desktop.theme import PanelMetrics, ThemePalette
 
 
 class _WaterHistoryChart(QWidget):
@@ -39,7 +39,7 @@ class _WaterHistoryChart(QWidget):
         super().__init__(parent)
         self._palette = palette
         self._days: list[WaterProgress] = []
-        self.setFixedHeight(64)
+        self.setFixedHeight(52)
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
@@ -100,19 +100,28 @@ class RemindersView(QWidget):
     settings_saved = Signal(str, str, str, str, int)  # active_s, active_e, quiet_s, quiet_e, goal
     visibility_changed = Signal(bool)
 
-    def __init__(self, palette: ThemePalette, parent: Any | None = None) -> None:
+    def __init__(
+        self,
+        palette: ThemePalette,
+        *,
+        metrics: PanelMetrics | None = None,
+        parent: Any | None = None,
+    ) -> None:
         super().__init__(parent)
         self._palette = palette
+        self._metrics = metrics or PanelMetrics.from_config()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(4)
 
         # Header
         header = QHBoxLayout()
-        title = QLabel("Wellness & Reminders", self)
+        header.setSpacing(4)
+        title = QLabel("Wellness", self)
         title.setObjectName("PanelTitle")
         back_btn = QPushButton("Back", self)
+        back_btn.setMinimumHeight(max(24, self._metrics.icon_btn_size))
         back_btn.clicked.connect(self.back_requested.emit)
         header.addWidget(title)
         header.addStretch(1)
@@ -121,8 +130,11 @@ class RemindersView(QWidget):
 
         # Water tracker row
         water_row = QHBoxLayout()
-        self._water_lbl = QLabel("Water today: 0 of 8 glasses", self)
-        self._plus_btn = QPushButton("+1 glass", self)
+        water_row.setSpacing(4)
+        self._water_lbl = QLabel("Water: 0 of 8", self)
+        self._plus_btn = QPushButton("+1", self)
+        self._plus_btn.setToolTip("Log 1 glass of water")
+        self._plus_btn.setMinimumHeight(24)
         self._plus_btn.clicked.connect(self.water_plus_clicked.emit)
         water_row.addWidget(self._water_lbl)
         water_row.addStretch(1)
@@ -130,16 +142,18 @@ class RemindersView(QWidget):
         root.addLayout(water_row)
 
         self._chart = _WaterHistoryChart(palette, self)
+        self._chart.setFixedHeight(max(44, round(52 * self._metrics.scale)))
         root.addWidget(self._chart)
 
         # Scrollable settings + reminders list
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         inner = QWidget(scroll)
         self._inner_layout = QVBoxLayout(inner)
-        self._inner_layout.setContentsMargins(0, 0, 4, 0)
-        self._inner_layout.setSpacing(6)
+        self._inner_layout.setContentsMargins(0, 0, 2, 0)
+        self._inner_layout.setSpacing(4)
 
         # Reminders container
         self._list_layout = QVBoxLayout()
@@ -182,11 +196,11 @@ class RemindersView(QWidget):
         self._quiet_s = QLineEdit("22:30", inner)
         self._quiet_e = QLineEdit("08:30", inner)
         for box in (self._active_s, self._active_e, self._quiet_s, self._quiet_e):
-            box.setMaximumWidth(52)
-        hours_row.addWidget(QLabel("Active:", inner))
+            box.setMaximumWidth(42)
+        hours_row.addWidget(QLabel("Act:", inner))
         hours_row.addWidget(self._active_s)
         hours_row.addWidget(self._active_e)
-        hours_row.addWidget(QLabel("Quiet:", inner))
+        hours_row.addWidget(QLabel("Q:", inner))
         hours_row.addWidget(self._quiet_s)
         hours_row.addWidget(self._quiet_e)
         self._inner_layout.addLayout(hours_row)
@@ -217,10 +231,17 @@ class RemindersView(QWidget):
         root.addWidget(scroll, stretch=1)
         self.apply_theme(palette)
 
+    def set_metrics(self, metrics: PanelMetrics) -> None:
+        self._metrics = metrics
+        self._chart.setFixedHeight(max(44, round(52 * metrics.scale)))
+        self.apply_theme(self._palette)
+
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
         self._chart.apply_theme(palette)
-        self._water_lbl.setStyleSheet(f"color: {palette.text}; font-size: 12px; font-weight: 600;")
+        self._water_lbl.setStyleSheet(
+            f"color: {palette.text}; font-size: {self._metrics.chip_font_size}px; font-weight: 600;"
+        )
 
     def update_water(self, today: WaterProgress, history: list[WaterProgress]) -> None:
         """Update today's water count and 7-day chart."""

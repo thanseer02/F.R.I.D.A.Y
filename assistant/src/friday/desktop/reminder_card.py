@@ -38,7 +38,7 @@ class ReminderCard(QWidget):
     ) -> None:
         super().__init__(None, get_panel_window_flags(always_on_top))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedWidth(300)
+        self.setFixedWidth(264)
 
         self._palette = palette
         self._snooze_minutes = snooze_minutes
@@ -46,13 +46,13 @@ class ReminderCard(QWidget):
         self._catchup_mode = False
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setContentsMargins(4, 4, 4, 4)
 
         self._frame = QFrame(self)
         outer.addWidget(self._frame)
         layout = QVBoxLayout(self._frame)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
 
         self._title_lbl = QLabel(self._frame)
         self._title_lbl.setWordWrap(True)
@@ -92,19 +92,19 @@ class ReminderCard(QWidget):
             f"border: 1px solid {palette.border}; border-radius: 14px; }}"
         )
         self._title_lbl.setStyleSheet(
-            f"color: {palette.text}; font-size: 13px; font-weight: 700;"
+            f"color: {palette.text}; font-size: 12px; font-weight: 700;"
         )
-        self._tip_lbl.setStyleSheet(f"color: {palette.text_muted}; font-size: 12px;")
+        self._tip_lbl.setStyleSheet(f"color: {palette.text_muted}; font-size: 11px;")
         self._progress_lbl.setStyleSheet(
-            f"color: {palette.accent}; font-size: 11px; font-weight: 600;"
+            f"color: {palette.accent}; font-size: 10px; font-weight: 600;"
         )
         self._primary_btn.setStyleSheet(
             f"background-color: {palette.user_bubble}; color: {palette.user_text}; "
-            "border: none; border-radius: 8px; padding: 6px 10px; font-size: 11px; font-weight: 600;"
+            "border: none; border-radius: 7px; padding: 4px 8px; font-size: 11px; font-weight: 600;"
         )
         secondary_ss = (
             f"background-color: {palette.surface_alt}; color: {palette.text}; "
-            f"border: 1px solid {palette.border}; border-radius: 8px; padding: 6px 8px; font-size: 11px;"
+            f"border: 1px solid {palette.border}; border-radius: 7px; padding: 4px 7px; font-size: 11px;"
         )
         self._snooze_btn.setStyleSheet(secondary_ss)
         self._skip_btn.setStyleSheet(secondary_ss)

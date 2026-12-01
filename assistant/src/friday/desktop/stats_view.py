@@ -10,10 +10,12 @@ from PySide6.QtCore import QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -23,7 +25,7 @@ from friday.core.stats import (
     format_clipboard_report,
     format_duration,
 )
-from friday.desktop.theme import ThemePalette
+from friday.desktop.theme import PanelMetrics, ThemePalette
 
 COLOR_GREEN = "#16a34a"
 COLOR_AMBER = "#d97706"
@@ -118,10 +120,12 @@ class StatsView(QWidget):
         *,
         history_samples: int = 60,
         high_memory_percent: int = 90,
+        metrics: PanelMetrics | None = None,
         parent: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self._palette = palette
+        self._metrics = metrics or PanelMetrics.from_config()
         self._high_mem_pct = float(high_memory_percent)
         self._consecutive_high_mem = 0
         self._last_high_mem_alert_ts: float | None = None
@@ -132,27 +136,38 @@ class StatsView(QWidget):
         self._countdown_timer.setInterval(1000)
         self._countdown_timer.timeout.connect(self._on_countdown_tick)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(max(4, self._metrics.layout_spacing))
 
-        # Header with Back button
+        # Compact Header with Back button
         header = QHBoxLayout()
-        title = QLabel("Resource Stats", self)
+        header.setSpacing(4)
+        title = QLabel("Stats", self)
         title.setObjectName("PanelTitle")
         self._back_btn = QPushButton("Back", self)
+        self._back_btn.setMinimumHeight(max(24, self._metrics.icon_btn_size))
         self._back_btn.clicked.connect(self.back_requested.emit)
         header.addWidget(title)
         header.addStretch(1)
         header.addWidget(self._back_btn)
-        layout.addLayout(header)
+        root.addLayout(header)
+
+        # Scrollable body so stats fit cleanly at 260x300
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        body = QWidget(scroll)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 2, 0)
+        layout.setSpacing(4)
 
         # Process & model readouts
-        self._friday_label = QLabel("Friday: --", self)
-        self._ollama_label = QLabel("Ollama: --", self)
-        self._model_label = QLabel("Model: --", self)
-        self._model_label.setWordWrap(True)
-        self._reply_label = QLabel("Last reply: --", self)
+        self._friday_label = QLabel("Friday: --", body)
+        self._ollama_label = QLabel("Ollama: --", body)
+        self._model_label = QLabel("Model: --", body)
+        self._reply_label = QLabel("Last reply: --", body)
 
         for lbl in (
             self._friday_label,
@@ -163,54 +178,72 @@ class StatsView(QWidget):
             lbl.setWordWrap(True)
             layout.addWidget(lbl)
 
+        bar_h = self._metrics.stats_bar_height
+
         # System CPU bar
-        self._sys_cpu_label = QLabel("System CPU: --%", self)
-        self._sys_cpu_bar = QProgressBar(self)
+        self._sys_cpu_label = QLabel("System CPU: --%", body)
+        self._sys_cpu_bar = QProgressBar(body)
         self._sys_cpu_bar.setRange(0, 100)
         self._sys_cpu_bar.setTextVisible(False)
-        self._sys_cpu_bar.setFixedHeight(10)
+        self._sys_cpu_bar.setFixedHeight(bar_h)
         layout.addWidget(self._sys_cpu_label)
         layout.addWidget(self._sys_cpu_bar)
 
         # System RAM bar
-        self._sys_ram_label = QLabel("System RAM: -- / -- MB (--%)", self)
-        self._sys_ram_bar = QProgressBar(self)
+        self._sys_ram_label = QLabel("System RAM: -- / -- MB (--%)", body)
+        self._sys_ram_bar = QProgressBar(body)
         self._sys_ram_bar.setRange(0, 100)
         self._sys_ram_bar.setTextVisible(False)
-        self._sys_ram_bar.setFixedHeight(10)
+        self._sys_ram_bar.setFixedHeight(bar_h)
         layout.addWidget(self._sys_ram_label)
         layout.addWidget(self._sys_ram_bar)
 
-        self._swap_label = QLabel("Swap: n/a", self)
+        self._swap_label = QLabel("Swap: n/a", body)
         layout.addWidget(self._swap_label)
 
         # Sparkline (last 60 samples)
-        spark_title = QLabel("History (CPU blue / RAM amber)", self)
+        spark_title = QLabel("History (CPU blue / RAM amber)", body)
         spark_title.setObjectName("PanelStatus")
-        self._sparkline = _SparklineWidget(palette, maxlen=history_samples, parent=self)
+        self._sparkline = _SparklineWidget(palette, maxlen=history_samples, parent=body)
+        self._sparkline.setFixedHeight(max(36, round(42 * self._metrics.scale)))
         layout.addWidget(spark_title)
         layout.addWidget(self._sparkline)
-
         layout.addStretch(1)
+
+        scroll.setWidget(body)
+        root.addWidget(scroll, stretch=1)
 
         # Actions row
         actions = QHBoxLayout()
+        actions.setSpacing(4)
         self._free_btn = QPushButton("Free memory", self)
         self._free_btn.setEnabled(False)
+        self._free_btn.setMinimumHeight(24)
         self._free_btn.clicked.connect(self._on_free_clicked)
 
-        self._copy_btn = QPushButton("Copy report", self)
+        self._copy_btn = QPushButton("Copy", self)
+        self._copy_btn.setToolTip("Copy stats report")
+        self._copy_btn.setMinimumHeight(24)
         self._copy_btn.clicked.connect(self.copy_report)
 
         actions.addWidget(self._free_btn)
         actions.addWidget(self._copy_btn)
-        layout.addLayout(actions)
+        root.addLayout(actions)
 
         self.apply_theme(palette)
+
+    def set_metrics(self, metrics: PanelMetrics) -> None:
+        """Apply scaled compact sizes."""
+        self._metrics = metrics
+        self._sys_cpu_bar.setFixedHeight(metrics.stats_bar_height)
+        self._sys_ram_bar.setFixedHeight(metrics.stats_bar_height)
+        self._sparkline.setFixedHeight(max(36, round(42 * metrics.scale)))
+        self.apply_theme(self._palette)
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
         self._sparkline.apply_theme(palette)
+        fs = self._metrics.chip_font_size
         for lbl in (
             self._friday_label,
             self._ollama_label,
@@ -220,7 +253,7 @@ class StatsView(QWidget):
             self._sys_ram_label,
             self._swap_label,
         ):
-            lbl.setStyleSheet(f"color: {palette.text}; font-size: 12px;")
+            lbl.setStyleSheet(f"color: {palette.text}; font-size: {fs}px;")
 
     def _style_bar(self, bar: QProgressBar, percent: float) -> None:
         color = bar_color_for_percent(percent)

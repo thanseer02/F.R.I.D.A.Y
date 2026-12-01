@@ -1,18 +1,27 @@
-"""Floating speech bubble shown above the character widget."""
+"""Floating speech bubble shown above the character widget (also serves mini-mode replies)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from friday.desktop.theme import ThemePalette
 from friday.platform.desktop import get_panel_window_flags
 
 
 class SpeechBubble(QWidget):
-    """Lightweight floating bubble displaying short status or latest reply snippet."""
+    """Lightweight floating bubble displaying short status or mini-mode reply snippet."""
+
+    expand_requested = Signal()
 
     def __init__(self, palette: ThemePalette, always_on_top: bool = True) -> None:
         super().__init__(None, get_panel_window_flags(always_on_top))
@@ -27,28 +36,60 @@ class SpeechBubble(QWidget):
         self._hide_timer.timeout.connect(self.hide)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(4, 4, 4, 4)
 
         self._frame = QFrame(self)
         frame_layout = QVBoxLayout(self._frame)
-        frame_layout.setContentsMargins(12, 8, 12, 8)
+        frame_layout.setContentsMargins(10, 7, 10, 7)
+        frame_layout.setSpacing(4)
 
         self._label = QLabel(self._frame)
         self._label.setWordWrap(True)
-        self._label.setMaximumWidth(240)
+        self._label.setMaximumWidth(236)
         frame_layout.addWidget(self._label)
+
+        self._more_btn = QPushButton("Show more", self._frame)
+        self._more_btn.setToolTip("Expand full chat panel")
+        self._more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._more_btn.clicked.connect(self._on_more_clicked)
+        self._more_btn.hide()
+        frame_layout.addWidget(self._more_btn, alignment=Qt.AlignmentFlag.AlignRight)
+
         layout.addWidget(self._frame)
 
         self.apply_theme(palette)
+
+    def _on_more_clicked(self) -> None:
+        self.hide()
+        self.expand_requested.emit()
 
     def apply_theme(self, palette: ThemePalette) -> None:
         """Update bubble styling for light/dark theme."""
         self._palette = palette
         self._frame.setStyleSheet(
             f"QFrame {{ background-color: {palette.surface}; "
-            f"border: 1px solid {palette.border}; border-radius: 12px; }}"
+            f"border: 1px solid {palette.border}; border-radius: 10px; }}"
         )
-        self._label.setStyleSheet(f"color: {palette.text}; font-size: 12px;")
+        self._label.setStyleSheet(f"color: {palette.text}; font-size: 11px;")
+        self._more_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {palette.accent}; border: none; "
+            "font-size: 11px; font-weight: 600; padding: 2px 4px; }}"
+            "QPushButton:hover { text-decoration: underline; }"
+        )
+
+    @staticmethod
+    def _truncate_three_lines(text: str, max_chars: int = 125) -> tuple[str, bool]:
+        lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+        if not lines:
+            return "", False
+        joined = "\n".join(lines[:3])
+        clipped = len(lines) > 3
+        if len(joined) > max_chars:
+            joined = joined[: max_chars - 3].rstrip() + "..."
+            clipped = True
+        elif clipped:
+            joined = joined.rstrip() + "..."
+        return joined, clipped
 
     def show_message(
         self,
@@ -57,17 +98,23 @@ class SpeechBubble(QWidget):
         *,
         duration_ms: int = 5000,
         is_error: bool = False,
+        allow_expand: bool = False,
     ) -> None:
         """Display ``text`` cleanly above ``anchor_rect`` within screen bounds."""
-        cleaned = " ".join(text.strip().split())
+        if allow_expand:
+            cleaned, clipped = self._truncate_three_lines(text)
+        else:
+            cleaned = " ".join(text.strip().split())
+            clipped = False
+            if len(cleaned) > 120:
+                cleaned = cleaned[:117] + "..."
         if not cleaned:
             return
-        if len(cleaned) > 120:
-            cleaned = cleaned[:117] + "..."
 
         color = self._palette.error_orange if is_error else self._palette.text
-        self._label.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self._label.setStyleSheet(f"color: {color}; font-size: 11px;")
         self._label.setText(cleaned)
+        self._more_btn.setVisible(allow_expand and clipped)
         self.adjustSize()
 
         screen = QApplication.screenAt(anchor_rect.center()) or QApplication.primaryScreen()
@@ -75,7 +122,7 @@ class SpeechBubble(QWidget):
 
         x = anchor_rect.center().x() - self.width() // 2
         y = anchor_rect.top() - self.height() - 6
-        if y < bounds.top():
+        if y < bounds.top() + 8:
             y = anchor_rect.bottom() + 6
         x = max(bounds.left() + 8, min(x, bounds.right() - self.width() - 8))
         y = max(bounds.top() + 8, min(y, bounds.bottom() - self.height() - 8))

@@ -121,7 +121,7 @@ friday stats
 
 ### Desktop Controls
 
-- **Left-click character:** Open or close the compact `360x480` chat panel.
+- **Left-click character:** Open or close the compact `300x380` chat panel (resizable `260x300`..`480x640`, or double-click header for Mini mode `300x48`).
 - **Drag character:** Move anywhere on screen (position is remembered per monitor).
 - **Double-click character:** Start a new chat.
 - **Right-click character:** Open menu (`New chat`, `Search on/off`, `Always on top`, `Hide`, `Quit`).
@@ -193,6 +193,15 @@ gesture_while_talking = true
 mouth_sync = true
 reduce_motion = false
 
+[desktop.panel]
+width = 300
+height = 380
+font_size = 12
+scale = 1.0
+mini_mode = false
+auto_mini = false
+opacity = 1.0
+
 [stats]
 enabled = true
 interval_seconds = 2
@@ -230,8 +239,8 @@ daily_summary = true
 | Component | Idle RAM | Active RAM | Idle CPU | Active CPU |
 | :--- | :--- | :--- | :--- | :--- |
 | Friday CLI (`python`) | ~35–50 MB | ~50–120 MB | ~0% | Low (network/parsing) |
-| Friday Desktop (before Character-2) | ~80–130 MB (< 150 MB) | ~100–145 MB (< 150 MB) | < 1% (no idle timers) | Low (<= 30 FPS active only) |
-| Friday Desktop (Character-2: cached orb QPixmap + pre-built paths) | ~81–132 MB (< 150 MB) | ~101–145 MB (< 150 MB) | < 1% (single-shot blink/glance/sleep only) | < 8% of 1 core (<= 30 FPS active gestures) |
+| Friday Desktop (before Character-2 / Panel-Compact) | ~80–130 MB (< 150 MB) | ~100–145 MB (< 150 MB) | < 1% (no idle timers) | Low (<= 30 FPS active only) |
+| Friday Desktop (Character-2 + Compact Panel 300x380 / Mini 300x48) | ~79–130 MB (< 150 MB) | ~98–142 MB (< 150 MB) | < 1% (single-shot blink/glance/sleep only) | < 8% of 1 core (<= 30 FPS active gestures) |
 | Friday Desktop + Wellness (10 reminders) | ~82–132 MB (< 150 MB) | ~102–145 MB (< 150 MB) | ~0% (1 single-shot QTimer) | Low (card popup / SQLite on action) |
 | Friday Desktop (stats card open, 2s sample) | ~85–135 MB (< 150 MB) | ~105–145 MB (< 150 MB) | < 1% (1 psutil pass / 2s) | Low |
 | Ollama (`llama3.2:3b` Q4) | 0 MB (after `keep_alive`) | ~2.0–2.5 GB | ~0% | High during token generation |

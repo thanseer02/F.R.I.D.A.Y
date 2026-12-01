@@ -186,6 +186,18 @@ class CharacterSection(BaseModel):
     reduce_motion: bool = False
 
 
+class PanelSection(BaseModel):
+    """Compact desktop chat panel size, scaling, mini mode, and opacity."""
+
+    width: int = Field(default=300, ge=260, le=480)
+    height: int = Field(default=380, ge=300, le=640)
+    font_size: int = Field(default=12, ge=10, le=18)
+    scale: float = Field(default=1.0, ge=0.75, le=1.5)
+    mini_mode: bool = False
+    auto_mini: bool = False
+    opacity: float = Field(default=1.0, ge=0.85, le=1.0)
+
+
 class DesktopSection(BaseModel):
     """Desktop character, positioning, motion, and theme settings."""
 
@@ -198,6 +210,7 @@ class DesktopSection(BaseModel):
     greet_on_start: bool = True
     autostart: bool = False
     character: CharacterSection = Field(default_factory=CharacterSection)
+    panel: PanelSection = Field(default_factory=PanelSection)
 
     @field_validator("theme")
     @classmethod
@@ -346,3 +359,78 @@ def load_config(
                     active_entry[key] = user_llm[key]
 
     return AssistantConfig.model_validate(merged)
+
+
+def save_panel_config(
+    user_config_path: Path,
+    *,
+    width: int,
+    height: int,
+    mini_mode: bool | None = None,
+) -> None:
+    """Persist ``[desktop.panel]`` size/mini_mode into user TOML config safely."""
+    clamped_w = max(260, min(480, int(width)))
+    clamped_h = max(300, min(640, int(height)))
+
+    existing = ""
+    if user_config_path.is_file():
+        existing = user_config_path.read_text(encoding="utf-8")
+
+    lines = existing.splitlines()
+    out_lines: list[str] = []
+    in_section = False
+    found_section = False
+    wrote_w = False
+    wrote_h = False
+    wrote_mini = mini_mode is None
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_section:
+                if not wrote_w:
+                    out_lines.append(f"width = {clamped_w}")
+                if not wrote_h:
+                    out_lines.append(f"height = {clamped_h}")
+                if not wrote_mini and mini_mode is not None:
+                    out_lines.append(f"mini_mode = {'true' if mini_mode else 'false'}")
+                in_section = False
+            if stripped == "[desktop.panel]":
+                found_section = True
+                in_section = True
+            out_lines.append(line)
+            continue
+
+        if in_section:
+            if stripped.startswith("width") and "=" in stripped:
+                out_lines.append(f"width = {clamped_w}")
+                wrote_w = True
+                continue
+            if stripped.startswith("height") and "=" in stripped:
+                out_lines.append(f"height = {clamped_h}")
+                wrote_h = True
+                continue
+            if mini_mode is not None and stripped.startswith("mini_mode") and "=" in stripped:
+                out_lines.append(f"mini_mode = {'true' if mini_mode else 'false'}")
+                wrote_mini = True
+                continue
+        out_lines.append(line)
+
+    if in_section:
+        if not wrote_w:
+            out_lines.append(f"width = {clamped_w}")
+        if not wrote_h:
+            out_lines.append(f"height = {clamped_h}")
+        if not wrote_mini and mini_mode is not None:
+            out_lines.append(f"mini_mode = {'true' if mini_mode else 'false'}")
+    elif not found_section:
+        if out_lines and out_lines[-1].strip():
+            out_lines.append("")
+        out_lines.append("[desktop.panel]")
+        out_lines.append(f"width = {clamped_w}")
+        out_lines.append(f"height = {clamped_h}")
+        if mini_mode is not None:
+            out_lines.append(f"mini_mode = {'true' if mini_mode else 'false'}")
+
+    user_config_path.parent.mkdir(parents=True, exist_ok=True)
+    user_config_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
