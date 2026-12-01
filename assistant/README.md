@@ -155,6 +155,9 @@ Example `config.toml` overrides:
 ```toml
 [persona]
 name = "Friday"
+address_names = ["boss", "sir", "tans"]
+address_mode = "random_no_repeat"
+address_frequency = "often"
 
 [llm]
 keep_alive = "2m"

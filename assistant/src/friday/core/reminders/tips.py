@@ -6,41 +6,48 @@ import json
 import logging
 from pathlib import Path
 import random
+from typing import TYPE_CHECKING
+
+from friday.core.address import _strip_empty_name_placeholder
+
+if TYPE_CHECKING:
+    from friday.core.address import AddressBook
 
 BUNDLED_TIPS_PATH = Path(__file__).resolve().parent / "tips_data.json"
 
 REMINDER_MESSAGES: dict[str, list[str]] = {
     "water": [
-        "Time for a quick sip of water.",
-        "Hydration check — grab a glass of water.",
+        "Time for some water, {name}.",
+        "Hydration check, {name} — grab a glass of water.",
         "A few sips of water right now will keep you feeling fresh.",
     ],
     "stretch": [
-        "Time to stand up and stretch for a minute.",
-        "Stretch break — give your shoulders and neck a gentle roll.",
+        "Stretch break, {name}!",
+        "Time to stand up and stretch for a minute, {name}.",
         "Step back from the desk for a quick stretch.",
     ],
     "eyes": [
-        "20-20-20 eye rest: look 20 feet away for 20 seconds.",
-        "Give your eyes a quick break from the screen.",
+        "20-20-20 eye rest, {name}: look 20 feet away for 20 seconds.",
+        "Give your eyes a quick break from the screen, {name}.",
         "Look toward a distant spot and blink slowly for 20 seconds.",
     ],
     "posture": [
-        "Quick posture check: drop your shoulders and uncross your legs.",
+        "Quick posture check, {name}: drop your shoulders and uncross your legs.",
         "Sit tall and relax your neck for a moment.",
     ],
     "walk": [
-        "Short walk break — step around for a few minutes.",
+        "Short walk break, {name} — step around for a few minutes.",
         "Time for a brief walk to refresh your energy.",
     ],
     "wind_down": [
-        "Wind-down time: consider dimming screens and wrapping up.",
+        "Wind-down time, {name}: consider dimming screens and wrapping up.",
         "Time to start winding down for the evening.",
     ],
     "summary": [
-        "Daily water check-in: here is how today's log looks.",
+        "Daily water check-in, {name}: here is how today's log looks.",
     ],
     "custom": [
+        "Reminder for you, {name}: {title}",
         "Reminder: {title}",
     ],
 }
@@ -50,6 +57,7 @@ def friendly_message_for_reminder(
     kind: str,
     title: str,
     *,
+    address_book: AddressBook | None = None,
     rng: random.Random | None = None,
 ) -> str:
     """Pick a friendly message variant for the given reminder kind."""
@@ -57,8 +65,10 @@ def friendly_message_for_reminder(
     pool = REMINDER_MESSAGES.get(kind)
     if not pool:
         return title
-    chosen = generator.choice(pool)
-    return chosen.format(title=title)
+    chosen = generator.choice(pool).replace("{title}", title)
+    if address_book is not None:
+        return address_book.format(chosen)
+    return _strip_empty_name_placeholder(chosen)
 
 
 class TipLibrary:

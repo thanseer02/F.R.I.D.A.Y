@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import tomllib
 from typing import Any
@@ -34,6 +35,9 @@ class PersonaSection(BaseModel):
     """Assistant persona and user addressing settings."""
 
     name: str = "Friday"
+    address_names: list[str] = Field(default_factory=lambda: ["boss", "sir", "tans"])
+    address_mode: str = "random_no_repeat"
+    address_frequency: str = "often"
     user_name: str = ""
 
     @field_validator("name")
@@ -43,6 +47,31 @@ class PersonaSection(BaseModel):
         if not cleaned:
             raise ValueError("persona.name must be non-empty.")
         return cleaned
+
+    @field_validator("address_mode")
+    @classmethod
+    def validate_address_mode(cls, value: str) -> str:
+        lower = value.strip().lower()
+        if lower not in {"round_robin", "random_no_repeat"}:
+            raise ValueError("persona.address_mode must be 'round_robin' or 'random_no_repeat'.")
+        return lower
+
+    @field_validator("address_frequency")
+    @classmethod
+    def validate_address_frequency(cls, value: str) -> str:
+        lower = value.strip().lower()
+        if lower not in {"always", "often", "rarely", "never"}:
+            raise ValueError("persona.address_frequency must be always, often, rarely, or never.")
+        return lower
+
+    def resolved_address_names(self) -> list[str]:
+        """Return configured address_names, including non-empty legacy user_name."""
+        from friday.core.address import normalize_names
+
+        combined = list(self.address_names)
+        if self.user_name.strip():
+            combined.append(self.user_name.strip())
+        return normalize_names(combined)
 
 
 class GreetingsSection(BaseModel):
@@ -361,6 +390,61 @@ def load_config(
     return AssistantConfig.model_validate(merged)
 
 
+def _update_toml_section(
+    user_config_path: Path,
+    section: str,
+    updates: dict[str, str],
+) -> None:
+    """Safely update or append key/value pairs inside ``[section]`` of a user TOML file."""
+    existing = ""
+    if user_config_path.is_file():
+        existing = user_config_path.read_text(encoding="utf-8")
+
+    lines = existing.splitlines()
+    out_lines: list[str] = []
+    in_section = False
+    found_section = False
+    written: set[str] = set()
+    target_header = f"[{section}]"
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_section:
+                for key, val in updates.items():
+                    if key not in written:
+                        out_lines.append(f"{key} = {val}")
+                        written.add(key)
+                in_section = False
+            if stripped == target_header:
+                found_section = True
+                in_section = True
+            out_lines.append(line)
+            continue
+
+        if in_section and "=" in stripped:
+            lhs = stripped.split("=", 1)[0].strip()
+            if lhs in updates:
+                out_lines.append(f"{lhs} = {updates[lhs]}")
+                written.add(lhs)
+                continue
+        out_lines.append(line)
+
+    if in_section:
+        for key, val in updates.items():
+            if key not in written:
+                out_lines.append(f"{key} = {val}")
+    elif not found_section:
+        if out_lines and out_lines[-1].strip():
+            out_lines.append("")
+        out_lines.append(target_header)
+        for key, val in updates.items():
+            out_lines.append(f"{key} = {val}")
+
+    user_config_path.parent.mkdir(parents=True, exist_ok=True)
+    user_config_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+
+
 def save_panel_config(
     user_config_path: Path,
     *,
@@ -371,66 +455,26 @@ def save_panel_config(
     """Persist ``[desktop.panel]`` size/mini_mode into user TOML config safely."""
     clamped_w = max(260, min(480, int(width)))
     clamped_h = max(300, min(640, int(height)))
+    updates: dict[str, str] = {
+        "width": str(clamped_w),
+        "height": str(clamped_h),
+    }
+    if mini_mode is not None:
+        updates["mini_mode"] = "true" if mini_mode else "false"
+    _update_toml_section(user_config_path, "desktop.panel", updates)
 
-    existing = ""
-    if user_config_path.is_file():
-        existing = user_config_path.read_text(encoding="utf-8")
 
-    lines = existing.splitlines()
-    out_lines: list[str] = []
-    in_section = False
-    found_section = False
-    wrote_w = False
-    wrote_h = False
-    wrote_mini = mini_mode is None
-
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            if in_section:
-                if not wrote_w:
-                    out_lines.append(f"width = {clamped_w}")
-                if not wrote_h:
-                    out_lines.append(f"height = {clamped_h}")
-                if not wrote_mini and mini_mode is not None:
-                    out_lines.append(f"mini_mode = {'true' if mini_mode else 'false'}")
-                in_section = False
-            if stripped == "[desktop.panel]":
-                found_section = True
-                in_section = True
-            out_lines.append(line)
-            continue
-
-        if in_section:
-            if stripped.startswith("width") and "=" in stripped:
-                out_lines.append(f"width = {clamped_w}")
-                wrote_w = True
-                continue
-            if stripped.startswith("height") and "=" in stripped:
-                out_lines.append(f"height = {clamped_h}")
-                wrote_h = True
-                continue
-            if mini_mode is not None and stripped.startswith("mini_mode") and "=" in stripped:
-                out_lines.append(f"mini_mode = {'true' if mini_mode else 'false'}")
-                wrote_mini = True
-                continue
-        out_lines.append(line)
-
-    if in_section:
-        if not wrote_w:
-            out_lines.append(f"width = {clamped_w}")
-        if not wrote_h:
-            out_lines.append(f"height = {clamped_h}")
-        if not wrote_mini and mini_mode is not None:
-            out_lines.append(f"mini_mode = {'true' if mini_mode else 'false'}")
-    elif not found_section:
-        if out_lines and out_lines[-1].strip():
-            out_lines.append("")
-        out_lines.append("[desktop.panel]")
-        out_lines.append(f"width = {clamped_w}")
-        out_lines.append(f"height = {clamped_h}")
-        if mini_mode is not None:
-            out_lines.append(f"mini_mode = {'true' if mini_mode else 'false'}")
-
-    user_config_path.parent.mkdir(parents=True, exist_ok=True)
-    user_config_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+def save_persona_config(
+    user_config_path: Path,
+    *,
+    address_names: list[str],
+    address_mode: str,
+    address_frequency: str,
+) -> None:
+    """Persist ``[persona]`` addressing settings into user TOML config safely."""
+    updates = {
+        "address_names": json.dumps(list(address_names), ensure_ascii=False),
+        "address_mode": json.dumps(address_mode),
+        "address_frequency": json.dumps(address_frequency),
+    }
+    _update_toml_section(user_config_path, "persona", updates)

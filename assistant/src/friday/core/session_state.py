@@ -9,11 +9,13 @@ from pathlib import Path
 
 @dataclass
 class SessionState:
-    """Tracks first run, last seen timestamp, and last greeting variant ID."""
+    """Tracks first run, last seen, last greeting variant, and address rotation state."""
 
     first_run: bool = True
     last_seen: str | None = None
     last_greeting_variant: str | None = None
+    address_last_index: int = -1
+    address_last_name: str = ""
 
 
 def load_session_state(path: Path) -> SessionState:
@@ -24,6 +26,9 @@ def load_session_state(path: Path) -> SessionState:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             return SessionState()
+        idx_raw = raw.get("address_last_index", -1)
+        addr_idx = int(idx_raw) if isinstance(idx_raw, int) else -1
+        addr_name = raw.get("address_last_name", "")
         return SessionState(
             first_run=bool(raw.get("first_run", True)),
             last_seen=raw.get("last_seen") if isinstance(raw.get("last_seen"), str) else None,
@@ -32,6 +37,8 @@ def load_session_state(path: Path) -> SessionState:
                 if isinstance(raw.get("last_greeting_variant"), str)
                 else None
             ),
+            address_last_index=addr_idx,
+            address_last_name=addr_name if isinstance(addr_name, str) else "",
         )
     except Exception:
         return SessionState()

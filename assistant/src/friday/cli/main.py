@@ -54,6 +54,7 @@ async def run_chat_loop(
     on_activity: Callable[[], None] | None = None,
     debug: bool = False,
     logger: logging.Logger | None = None,
+    user_config_path: Optional[Path] = None,
 ) -> list[ChatMessage]:
     """Run an interactive streaming chat loop backed by ChatEngine."""
     reader = read_input or _default_input
@@ -70,6 +71,7 @@ async def run_chat_loop(
         page_fetcher=page_fetcher,
         system_prompt=system_prompt,
         logger=log,
+        user_config_path=user_config_path,
     )
     persona_name = engine.persona_name
 
@@ -172,6 +174,7 @@ async def _run_chat_session(config_path: Optional[Path], debug: bool) -> None:
             on_activity=lifecycle.touch_activity,
             debug=debug,
             logger=lifecycle.logger,
+            user_config_path=config_path or lifecycle.paths.user_config_file,
         )
     finally:
         await lifecycle.shutdown()

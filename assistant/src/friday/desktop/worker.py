@@ -6,11 +6,13 @@ import asyncio
 from collections.abc import Coroutine
 import contextlib
 import logging
+from pathlib import Path
 import threading
 from typing import Any
 
 from PySide6.QtCore import QThread, Signal
 
+from friday.core.address import AddressBook
 from friday.core.chat_engine import ChatEngine, PageFetcher
 from friday.core.config import AssistantConfig
 from friday.core.reminders.store import ReminderStore
@@ -37,6 +39,7 @@ class ChatWorker(QThread):
     tooltip_sampled = Signal(str)
     memory_freed = Signal(bool)
     reminders_updated = Signal()
+    address_changed = Signal()
     chat_cleared = Signal()
 
     def __init__(
@@ -48,6 +51,8 @@ class ChatWorker(QThread):
         page_fetcher: PageFetcher | None = None,
         logger: logging.Logger | None = None,
         reminder_store: ReminderStore | None = None,
+        address_book: AddressBook | None = None,
+        user_config_path: Path | None = None,
         parent: Any | None = None,
     ) -> None:
         super().__init__(parent)
@@ -59,6 +64,9 @@ class ChatWorker(QThread):
             page_fetcher=page_fetcher,
             logger=logger,
             reminder_store=reminder_store,
+            address_book=address_book,
+            user_config_path=user_config_path,
+            on_address_changed=self.address_changed.emit,
         )
         self._stats_monitor = StatsMonitor(
             host=self.engine.ollama_host,

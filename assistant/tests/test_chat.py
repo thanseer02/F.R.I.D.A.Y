@@ -85,10 +85,8 @@ async def test_chat_loop_streams_and_unloads_with_fake_backend() -> None:
     assert len(backend.calls) == 1
     sent_messages, used_stream = backend.calls[0]
     assert used_stream is True
-    assert sent_messages[0] == ChatMessage(
-        role="system",
-        content=build_system_prompt("Friday"),
-    )
+    assert sent_messages[0].role == "system"
+    assert sent_messages[0].content.startswith(build_system_prompt("Friday"))
     assert sent_messages[1] == ChatMessage(role="user", content="Explain asyncio")
     assert history == [
         ChatMessage(role="system", content=build_system_prompt("Friday")),

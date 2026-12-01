@@ -11,6 +11,7 @@ from typing import Any
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
+from friday.core.address import AddressBook
 from friday.core.config import AssistantConfig
 from friday.core.reminders.models import (
     DueReminder,
@@ -51,6 +52,8 @@ class ReminderController(QObject):
         reminders_view: RemindersView,
         tray: TrayManager | None = None,
         clock: Callable[[], datetime] | None = None,
+        address_book: AddressBook | None = None,
+        on_address_changed: Callable[[], None] | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -63,6 +66,8 @@ class ReminderController(QObject):
         self.reminders_view = reminders_view
         self.tray = tray
         self._clock = clock or datetime.now
+        self._address_book = address_book
+        self._on_address_changed = on_address_changed
 
         # ONE single-shot timer pointing at the next due reminder (no polling!)
         self._next_timer = QTimer(self)
@@ -224,7 +229,13 @@ class ReminderController(QObject):
             self.store.update_reminder(reminder)
             self.store.log_event(reminder.id, "fired", timestamp=now)
 
-        msg = friendly_message_for_reminder(reminder.kind, reminder.title)
+        msg = friendly_message_for_reminder(
+            reminder.kind,
+            reminder.title,
+            address_book=self._address_book,
+        )
+        if self._on_address_changed is not None:
+            self._on_address_changed()
         tip = self.tips.next_tip(reminder.category)
         water = self.store.get_water_today(
             now.date(),

@@ -10,10 +10,13 @@ from PySide6.QtCore import QLockFile, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication
 
-from friday.core.config import AssistantConfig, save_panel_config
+from friday.core.address import AddressBook
+from friday.core.config import AssistantConfig, save_panel_config, save_persona_config
+from friday.core.greetings import format_error_message
 from friday.core.lifecycle import AppLifecycle
 from friday.core.reminders.store import ReminderStore
 from friday.core.reminders.tips import TipLibrary
+from friday.core.session_state import load_session_state
 from friday.desktop.animator import CharacterAnimator, CharacterState
 from friday.desktop.bubble import SpeechBubble
 from friday.desktop.character import CharacterWidget, detect_emotion_cue, is_thanks_message
@@ -70,6 +73,16 @@ class DesktopController:
             else bool(rm_cfg)
         )
 
+        state_path = session_state_path or Path("session_state.json")
+        init_state = load_session_state(state_path)
+        self.address_book = AddressBook(
+            names=self.config.persona.resolved_address_names(),
+            mode=self.config.persona.address_mode,
+            last_index=init_state.address_last_index,
+            last_name=init_state.address_last_name,
+            frequency=self.config.persona.address_frequency,
+        )
+
         self.animator = CharacterAnimator(
             sleep_after_seconds=float(self.config.desktop.sleep_after_seconds),
             reduce_motion=reduce_motion,
@@ -84,6 +97,8 @@ class DesktopController:
             search_provider=search_provider,
             config=self.config,
             reminder_store=self.reminder_store,
+            address_book=self.address_book,
+            user_config_path=self._user_config_path,
         )
         self.character = CharacterWidget(
             animator=self.animator,
@@ -130,13 +145,21 @@ class DesktopController:
             card=self.reminder_card,
             reminders_view=self.panel.reminders_view,
             tray=self.tray,
+            address_book=self.address_book,
+            on_address_changed=self._on_address_state_changed,
         )
         self.greeting_controller = GreetingController(
             config=self.config,
             character=self.character,
             panel=self.panel,
             bubble=self.bubble,
-            session_state_path=session_state_path or Path("session_state.json"),
+            session_state_path=state_path,
+            address_book=self.address_book,
+        )
+        self.panel.settings_view.set_values(
+            self.address_book.names,
+            self.address_book.mode,
+            self.address_book.frequency,
         )
 
         self._quit_shortcut_char = QShortcut(QKeySequence.StandardKey.Quit, self.character)
@@ -185,6 +208,7 @@ class DesktopController:
         self.panel.stats_view.visibility_changed.connect(self._on_stats_visibility_changed)
         self.panel.stats_view.free_memory_requested.connect(self.worker.free_ollama_memory)
         self.panel.stats_view.high_memory_warning.connect(self._on_high_memory_warning)
+        self.panel.settings_view.address_settings_changed.connect(self._on_address_settings_changed)
 
         # Stats sampler & worker signals
         self.stats_sampler.sample_requested.connect(self.worker.request_stats_sample)
@@ -198,6 +222,7 @@ class DesktopController:
         self.worker.stats_sampled.connect(self.panel.stats_view.update_snapshot)
         self.worker.tooltip_sampled.connect(self.character.setToolTip)
         self.worker.reminders_updated.connect(self.reminder_controller.check_and_arm)
+        self.worker.address_changed.connect(self._on_address_state_changed)
 
         # App wake/active check for missed reminders after sleep
         self.qt_app.applicationStateChanged.connect(self._on_app_state_changed)
@@ -336,7 +361,7 @@ class DesktopController:
                 else CharacterState.IDLE
             )
             self._last_smalltalk_anim = target
-        elif phase == "reminder_command":
+        elif phase in {"reminder_command", "address_command"}:
             self._last_smalltalk_anim = CharacterState.HAPPY
 
     def _on_worker_token(self, token: str) -> None:
@@ -351,7 +376,7 @@ class DesktopController:
 
     def _on_worker_finished(self, data: dict[str, Any]) -> None:
         cancelled = bool(data.get("cancelled", False))
-        if data.get("smalltalk") or data.get("reminder_command"):
+        if data.get("smalltalk") or data.get("reminder_command") or data.get("address_command"):
             # Panel wasn't fed tokens directly if we returned early in _on_worker_token
             self.panel.append_token(str(data.get("reply") or ""))
             reply = self.panel.finish_turn(cancelled=False)
@@ -420,16 +445,49 @@ class DesktopController:
         else:
             self.panel.set_status_text(f"{model} (offline) | {ram} MB")
             if self.animator.state == CharacterState.IDLE:
+                err_text = format_error_message(
+                    "Ollama isn't running",
+                    address_book=self.address_book,
+                    ollama_offline=True,
+                )
+                self.greeting_controller.persist_address_state()
                 self.character.set_state(
                     CharacterState.ERROR,
-                    error_message="Ollama isn't running",
+                    error_message=err_text,
                 )
                 self.bubble.show_message(
-                    "Ollama isn't running (start with `ollama serve`)",
+                    err_text,
                     self.character.frameGeometry(),
                     duration_ms=6000,
                     is_error=True,
                 )
+
+    def _on_address_settings_changed(
+        self,
+        names: list[str],
+        mode: str,
+        frequency: str,
+    ) -> None:
+        self.address_book.configure(names=names, mode=mode, frequency=frequency)
+        self.config.persona.address_names = list(self.address_book.names)
+        self.config.persona.address_mode = self.address_book.mode
+        self.config.persona.address_frequency = self.address_book.frequency
+        self.greeting_controller.persist_address_state()
+        if self._user_config_path is not None:
+            save_persona_config(
+                self._user_config_path,
+                address_names=self.address_book.names,
+                address_mode=self.address_book.mode,
+                address_frequency=self.address_book.frequency,
+            )
+
+    def _on_address_state_changed(self) -> None:
+        self.greeting_controller.persist_address_state()
+        self.panel.settings_view.set_values(
+            self.address_book.names,
+            self.address_book.mode,
+            self.address_book.frequency,
+        )
 
     def _on_panel_size_changed(self, width: int, height: int) -> None:
         self._pending_panel_size = (width, height)

@@ -9,7 +9,9 @@ import random
 import re
 from typing import Literal
 
+from friday.core.address import AddressBook, _strip_empty_name_placeholder
 from friday.core.smalltalk_data import (
+    ERROR_TEMPLATES,
     FIRST_RUN_GREETING,
     GOODBYE_VARIANTS,
     RETURNING_GREETINGS,
@@ -176,9 +178,37 @@ def _pick_non_repeating(
     return rng.choice(pool)
 
 
-def _format_text(template: str, user_name: str, persona_name: str) -> str:
-    comma_name = f", {user_name}" if user_name else ""
-    return template.format(comma_name=comma_name, persona_name=persona_name)
+def _format_text(
+    template: str,
+    user_name: str,
+    persona_name: str,
+    *,
+    address_book: AddressBook | None = None,
+) -> str:
+    text = template.replace("{persona_name}", persona_name)
+    if address_book is not None:
+        return address_book.format(text)
+    if user_name:
+        return text.replace("{name}", user_name)
+    return _strip_empty_name_placeholder(text)
+
+
+def format_error_message(
+    message: str,
+    *,
+    address_book: AddressBook | None = None,
+    ollama_offline: bool = False,
+    rng: random.Random | None = None,
+) -> str:
+    """Format a user-facing error bubble/notice using rotated address names."""
+    generator = rng or random.Random()
+    if ollama_offline:
+        tpl = generator.choice(ERROR_TEMPLATES["ollama_offline"])
+    else:
+        tpl = generator.choice(ERROR_TEMPLATES["generic"]).replace("{message}", message)
+    if address_book is not None:
+        return address_book.format(tpl)
+    return _strip_empty_name_placeholder(tpl)
 
 
 def startup_greeting(
@@ -191,6 +221,7 @@ def startup_greeting(
     suggestions: Sequence[str] | None = None,
     returning_after_days: int = 3,
     persona_name: str = "Friday",
+    address_book: AddressBook | None = None,
     rng: random.Random | None = None,
 ) -> Greeting:
     """Build a time- and history-aware startup greeting without calling an LLM."""
@@ -201,7 +232,7 @@ def startup_greeting(
     if first_run:
         vid, tpl = FIRST_RUN_GREETING
         return Greeting(
-            text=_format_text(tpl, user_name, persona_name),
+            text=_format_text(tpl, user_name, persona_name, address_book=address_book),
             animation="wave",
             suggestions=chips,
             variant_id=vid,
@@ -225,7 +256,7 @@ def startup_greeting(
         if elapsed_days > returning_after_days:
             vid, tpl = _pick_non_repeating(RETURNING_GREETINGS, last_variant, generator)
             return Greeting(
-                text=_format_text(tpl, user_name, persona_name),
+                text=_format_text(tpl, user_name, persona_name, address_book=address_book),
                 animation="wave",
                 suggestions=chips,
                 variant_id=vid,
@@ -234,7 +265,7 @@ def startup_greeting(
         if cmp_last.date() == cmp_now.date():
             vid, tpl = _pick_non_repeating(SAME_DAY_GREETINGS, last_variant, generator)
             return Greeting(
-                text=_format_text(tpl, user_name, persona_name),
+                text=_format_text(tpl, user_name, persona_name, address_book=address_book),
                 animation="wave",
                 suggestions=chips,
                 variant_id=vid,
@@ -243,7 +274,7 @@ def startup_greeting(
     period = time_of_day(current)
     vid, tpl = _pick_non_repeating(TIME_GREETINGS[period], last_variant, generator)
     return Greeting(
-        text=_format_text(tpl, user_name, persona_name),
+        text=_format_text(tpl, user_name, persona_name, address_book=address_book),
         animation="wave",
         suggestions=chips,
         variant_id=vid,
@@ -255,13 +286,14 @@ def goodbye_message(
     user_name: str = "",
     *,
     persona_name: str = "Friday",
+    address_book: AddressBook | None = None,
     rng: random.Random | None = None,
 ) -> str:
     """Return a brief time-aware goodbye message."""
     period = time_of_day(now)
     generator = rng or random.Random()
     tpl = generator.choice(GOODBYE_VARIANTS[period])
-    return _format_text(tpl, user_name, persona_name)
+    return _format_text(tpl, user_name, persona_name, address_book=address_book)
 
 
 def _strip_persona(clause: str, persona_lower: str) -> str:
@@ -292,6 +324,7 @@ def match_smalltalk(
     user_name: str = "",
     *,
     persona_name: str = "Friday",
+    address_book: AddressBook | None = None,
     rng: random.Random | None = None,
 ) -> SmalltalkMatch | None:
     """Match pure small talk or return None if the message needs the normal pipeline."""
@@ -329,7 +362,7 @@ def match_smalltalk(
     reply_tpl = generator.choice(SMALLTALK_REPLIES[chosen_intent])
     animation = "wave" if "hi" in intents or "bye" in intents else _INTENT_ANIMATION[chosen_intent]
     return SmalltalkMatch(
-        reply=_format_text(reply_tpl, user_name, persona_name),
+        reply=_format_text(reply_tpl, user_name, persona_name, address_book=address_book),
         animation=animation,
         intent=chosen_intent,
     )
@@ -341,6 +374,7 @@ def smalltalk_reply(
     user_name: str = "",
     *,
     persona_name: str = "Friday",
+    address_book: AddressBook | None = None,
     rng: random.Random | None = None,
 ) -> str | None:
     """Return an instant small-talk reply, or None to fall through to router/LLM."""
@@ -349,6 +383,7 @@ def smalltalk_reply(
         now=now,
         user_name=user_name,
         persona_name=persona_name,
+        address_book=address_book,
         rng=rng,
     )
     return match.reply if match is not None else None

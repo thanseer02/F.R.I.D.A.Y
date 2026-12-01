@@ -8,11 +8,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer
 
+from friday.core.address import AddressBook
 from friday.core.config import AssistantConfig
 from friday.core.greetings import (
     Greeting,
     goodbye_message,
-    resolve_user_name,
     startup_greeting,
 )
 from friday.core.session_state import SessionState, load_session_state, save_session_state
@@ -33,6 +33,7 @@ class GreetingController(QObject):
         panel: ChatPanel,
         bubble: SpeechBubble,
         session_state_path: Path,
+        address_book: AddressBook | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -42,7 +43,13 @@ class GreetingController(QObject):
         self._bubble = bubble
         self._state_path = session_state_path
         self._state: SessionState = load_session_state(session_state_path)
-        self._user_name = resolve_user_name(config.persona.user_name)
+        self._address_book = address_book or AddressBook(
+            names=config.persona.resolved_address_names(),
+            mode=config.persona.address_mode,
+            last_index=self._state.address_last_index,
+            last_name=self._state.address_last_name,
+            frequency=config.persona.address_frequency,
+        )
         self._last_variant_id: str | None = self._state.last_greeting_variant
         self._goodbye_started = False
 
@@ -75,15 +82,16 @@ class GreetingController(QObject):
 
         greeting = startup_greeting(
             now=now or datetime.now(),
-            user_name=self._user_name,
             last_seen=self._state.last_seen,
             first_run=self._state.first_run,
             last_variant=self._state.last_greeting_variant,
             suggestions=self._config.greetings.suggestions,
             returning_after_days=self._config.greetings.returning_after_days,
             persona_name=self._config.persona.name,
+            address_book=self._address_book,
         )
         self._last_variant_id = greeting.variant_id
+        self.persist_address_state()
 
         pose_name = (
             "greeting_return"
@@ -99,6 +107,18 @@ class GreetingController(QObject):
         self._panel.show_greeting(greeting.text, greeting.suggestions)
         return greeting
 
+    def persist_address_state(self) -> None:
+        """Persist current AddressBook index/last_name immediately without touching last_seen."""
+        updated = SessionState(
+            first_run=self._state.first_run,
+            last_seen=self._state.last_seen,
+            last_greeting_variant=self._last_variant_id,
+            address_last_index=self._address_book.last_index,
+            address_last_name=self._address_book.last_name,
+        )
+        save_session_state(self._state_path, updated)
+        self._state = updated
+
     def persist_state(self, now: datetime | None = None) -> None:
         """Persist session state (< 1 KB) to disk on quit."""
         current = now or datetime.now()
@@ -106,6 +126,8 @@ class GreetingController(QObject):
             first_run=False,
             last_seen=current.isoformat(),
             last_greeting_variant=self._last_variant_id,
+            address_last_index=self._address_book.last_index,
+            address_last_name=self._address_book.last_name,
         )
         save_session_state(self._state_path, updated)
         self._state = updated
@@ -121,7 +143,6 @@ class GreetingController(QObject):
             return
         self._goodbye_started = True
         self._startup_timer.stop()
-        self.persist_state(now=now)
 
         if (
             self._config.greetings.enabled
@@ -130,9 +151,10 @@ class GreetingController(QObject):
         ):
             bye_text = goodbye_message(
                 now=now or datetime.now(),
-                user_name=self._user_name,
                 persona_name=self._config.persona.name,
+                address_book=self._address_book,
             )
+            self.persist_state(now=now)
             self._character.set_state(CharacterState.WAVE, pose_name="goodbye")
             self._bubble.show_message(
                 bye_text,
@@ -143,6 +165,7 @@ class GreetingController(QObject):
             self._quit_timer.start()
             return
 
+        self.persist_state(now=now)
         on_complete()
 
     def stop_timers(self) -> None:

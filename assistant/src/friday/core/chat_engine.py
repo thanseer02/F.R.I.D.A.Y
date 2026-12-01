@@ -5,13 +5,19 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 import logging
+from pathlib import Path
 import time
 from typing import Any, Literal
 
+from friday.core.address import (
+    AddressBook,
+    execute_address_command,
+    parse_address_command,
+)
 from friday.core.cache import SearchCache
 from friday.core.config import AssistantConfig, build_system_prompt
 from friday.core.conversation import ConversationManager
-from friday.core.greetings import match_smalltalk, resolve_user_name
+from friday.core.greetings import format_error_message, match_smalltalk
 from friday.core.grounding import build_grounded_messages
 from friday.core.query_rewriter import rewrite_query
 from friday.core.reminders.parser import execute_reminder_command, parse_reminder_command
@@ -70,6 +76,9 @@ class ChatEngine:
         system_prompt: str | None = None,
         logger: logging.Logger | None = None,
         reminder_store: ReminderStore | None = None,
+        address_book: AddressBook | None = None,
+        user_config_path: Path | None = None,
+        on_address_changed: Callable[[], None] | None = None,
     ) -> None:
         self.backend = backend
         self.search_provider = search_provider
@@ -77,6 +86,13 @@ class ChatEngine:
         self.fetcher = page_fetcher or _default_page_fetcher
         self.logger = logger or logging.getLogger("friday")
         self.reminder_store = reminder_store
+        self._user_config_path = user_config_path
+        self._on_address_changed = on_address_changed
+        self.address_book = address_book or AddressBook(
+            names=self.config.persona.resolved_address_names(),
+            mode=self.config.persona.address_mode,
+            frequency=self.config.persona.address_frequency,
+        )
 
         self.persona_name = self.config.persona.name
         self._system_prompt = (
@@ -125,6 +141,23 @@ class ChatEngine:
         """Return current conversation messages."""
         return self.conversation.get_messages()
 
+    def _notify_address_changed(self) -> None:
+        if self._on_address_changed is not None:
+            self._on_address_changed()
+
+    def _with_turn_address_prompt(self, prompt_messages: Sequence[ChatMessage]) -> list[ChatMessage]:
+        """Inject per-turn rotated address guidance into a fresh system message copy."""
+        msgs = list(prompt_messages)
+        instr = self.address_book.build_llm_address_instruction()
+        if not instr:
+            return msgs
+        self._notify_address_changed()
+        if msgs and msgs[0].role == "system":
+            msgs[0] = ChatMessage(role="system", content=f"{msgs[0].content} {instr}")
+        else:
+            msgs.insert(0, ChatMessage(role="system", content=instr))
+        return msgs
+
     async def _stream_answer(
         self,
         prompt_messages: Sequence[ChatMessage],
@@ -134,16 +167,23 @@ class ChatEngine:
     ) -> AsyncIterator[ChatEvent]:
         started = time.perf_counter()
         chunks: list[str] = []
+        turn_messages = self._with_turn_address_prompt(prompt_messages)
         try:
-            async for chunk in self.backend.chat(prompt_messages, stream=True):
+            async for chunk in self.backend.chat(turn_messages, stream=True):
                 chunks.append(chunk)
                 yield ChatEvent(type="token", data={"text": chunk})
         except Exception as exc:
             self.logger.error("LLM generation failed (%s): %s", type(exc).__name__, exc)
+            err_msg = format_error_message(
+                "the local LLM failed to respond. Is Ollama running?",
+                address_book=self.address_book,
+                ollama_offline=True,
+            )
+            self._notify_address_changed()
             yield ChatEvent(
                 type="error",
                 data={
-                    "message": "Sorry, the local LLM failed to respond. Is Ollama running?",
+                    "message": err_msg,
                     "detail": f"{type(exc).__name__}: {exc}",
                 },
             )
@@ -255,14 +295,39 @@ class ChatEngine:
                 )
                 return
 
+        addr_cmd = parse_address_command(stripped)
+        if addr_cmd is not None:
+            confirmation = execute_address_command(
+                addr_cmd,
+                self.address_book,
+                self.config.persona,
+                user_config_path=self._user_config_path,
+            )
+            self._notify_address_changed()
+            yield ChatEvent(
+                type="status",
+                data={"phase": "address_command", "action": addr_cmd.action},
+            )
+            yield ChatEvent(type="token", data={"text": confirmation})
+            yield ChatEvent(
+                type="done",
+                data={
+                    "reply": confirmation,
+                    "elapsed": 0.0,
+                    "tokens_per_sec": 0.0,
+                    "address_command": True,
+                },
+            )
+            return
+
         if self.config.smalltalk.enabled:
-            user_name = resolve_user_name(self.config.persona.user_name)
             st_match = match_smalltalk(
                 stripped,
-                user_name=user_name,
                 persona_name=self.persona_name,
+                address_book=self.address_book,
             )
             if st_match is not None:
+                self._notify_address_changed()
                 yield ChatEvent(
                     type="status",
                     data={

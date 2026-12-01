@@ -5,7 +5,9 @@ structured_logs = false
 
 [persona]
 name = "Friday"
-user_name = ""
+address_names = ["boss", "sir", "tans"]
+address_mode = "random_no_repeat"
+address_frequency = "often"
 
 [greetings]
 enabled = true

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from friday.desktop.reminders_view import RemindersView
+from friday.desktop.settings_view import SettingsView
 from friday.desktop.stats_view import StatsView
 from friday.desktop.theme import (
     PANEL_DEFAULT_HEIGHT,
@@ -154,6 +155,18 @@ def _create_mini_icon(color_hex: str, mini_active: bool) -> QIcon:
         else:
             p.drawLine(3, 12, 13, 12)
             p.drawLine(5, 8, 11, 8)
+
+    return _paint_icon(16, _draw)
+
+
+def _create_settings_icon(color_hex: str) -> QIcon:
+    def _draw(p: QPainter, _s: int) -> None:
+        c = QColor(color_hex)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(c, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawEllipse(5, 5, 6, 6)
+        for rx, ry, x2, y2 in ((8, 2, 8, 4), (8, 12, 8, 14), (2, 8, 4, 8), (12, 8, 14, 8)):
+            p.drawLine(rx, ry, x2, y2)
 
     return _paint_icon(16, _draw)
 
@@ -348,6 +361,13 @@ class ChatPanel(QWidget):
         self._mini_btn.setToolTip("Mini mode (or double-click header)")
         self._mini_btn.clicked.connect(self.toggle_mini_mode)
 
+        self._settings_btn = QPushButton("", self._header_bar)
+        self._settings_btn.setObjectName("HeaderIconBtn")
+        self._settings_btn.setFixedSize(btn_sz)
+        self._settings_btn.setIconSize(icon_sz)
+        self._settings_btn.setToolTip("Settings")
+        self._settings_btn.clicked.connect(self.show_settings)
+
         self._close_btn = QPushButton("", self._header_bar)
         self._close_btn.setObjectName("HeaderIconBtn")
         self._close_btn.setFixedSize(btn_sz)
@@ -357,6 +377,7 @@ class ChatPanel(QWidget):
 
         header.addWidget(self._stats_btn)
         header.addWidget(self._reminders_btn)
+        header.addWidget(self._settings_btn)
         header.addWidget(self._mini_btn)
         header.addWidget(self._close_btn)
         root_layout.addWidget(self._header_bar)
@@ -429,9 +450,13 @@ class ChatPanel(QWidget):
         self.reminders_view = RemindersView(palette, metrics=m, parent=self._root)
         self.reminders_view.back_requested.connect(self.show_chat)
 
+        self.settings_view = SettingsView(palette, metrics=m, parent=self._root)
+        self.settings_view.back_requested.connect(self.show_chat)
+
         self._stack.addWidget(self._chat_page)
         self._stack.addWidget(self.stats_view)
         self._stack.addWidget(self.reminders_view)
+        self._stack.addWidget(self.settings_view)
         self._stack.setCurrentWidget(self._chat_page)
 
         self._apply_size_constraints()
@@ -508,6 +533,7 @@ class ChatPanel(QWidget):
         menu = QMenu(self)
         new_act = menu.addAction("New chat")
         copy_act = menu.addAction("Copy last reply")
+        settings_act = menu.addAction("Settings")
         mini_act = menu.addAction("Exit mini mode" if self._mini_mode else "Mini mode")
         reset_act = menu.addAction("Reset size")
         menu.addSeparator()
@@ -518,6 +544,8 @@ class ChatPanel(QWidget):
             self.new_chat_requested.emit()
         elif chosen == copy_act:
             self.copy_last_reply()
+        elif chosen == settings_act:
+            self.show_settings()
         elif chosen == mini_act:
             self.toggle_mini_mode()
         elif chosen == reset_act:
@@ -553,6 +581,12 @@ class ChatPanel(QWidget):
             self.set_mini_mode(False)
         self._stack.setCurrentWidget(self.reminders_view)
 
+    def show_settings(self) -> None:
+        """Switch the panel to the embedded Settings view."""
+        if self._mini_mode:
+            self.set_mini_mode(False)
+        self._stack.setCurrentWidget(self.settings_view)
+
     def show_chat(self) -> None:
         """Switch the panel back to the chat transcript view."""
         self._stack.setCurrentWidget(self._chat_page)
@@ -567,12 +601,14 @@ class ChatPanel(QWidget):
         self._root.setStyleSheet(build_panel_stylesheet(palette, self._metrics))
         self._stats_btn.setIcon(_create_stats_icon(palette.accent))
         self._reminders_btn.setIcon(_create_reminders_icon(palette.text_muted))
+        self._settings_btn.setIcon(_create_settings_icon(palette.text_muted))
         self._mini_btn.setIcon(_create_mini_icon(palette.text_muted, self._mini_mode))
         self._close_btn.setIcon(_create_close_icon(palette.text_muted))
         self._send_btn.setIcon(_create_send_icon(palette.user_text))
         self._stop_btn.setIcon(_create_stop_icon("#ffffff"))
         self.stats_view.apply_theme(palette)
         self.reminders_view.apply_theme(palette)
+        self.settings_view.apply_theme(palette)
         self._render_messages()
 
     def set_always_on_top(self, always_on_top: bool) -> None:
