@@ -12,6 +12,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
 from friday.core.config import load_config, save_panel_config
+from friday.desktop.bubble import SpeechBubble
 from friday.desktop.chat_panel import ChatPanel, compute_panel_position
 from friday.desktop.theme import (
     DARK_PALETTE,
@@ -154,3 +155,13 @@ def test_panel_compact_offscreen_smoke_mini_resize_sources_and_views() -> None:
     assert panel.is_mini_mode is False
     assert (panel.width(), panel.height()) == (PANEL_DEFAULT_WIDTH, PANEL_DEFAULT_HEIGHT)
     panel.hide()
+
+    # Verify SpeechBubble Show more button stylesheet parses cleanly and truncation triggers
+    bubble = SpeechBubble(DARK_PALETTE)
+    bubble.show_message(
+        "Line 1\nLine 2\nLine 3\nLine 4",
+        panel.geometry(),
+        allow_expand=True,
+    )
+    assert bubble._more_btn.isHidden() is False
+    bubble.hide()

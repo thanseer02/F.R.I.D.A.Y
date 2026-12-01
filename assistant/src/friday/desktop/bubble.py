@@ -73,7 +73,7 @@ class SpeechBubble(QWidget):
         self._label.setStyleSheet(f"color: {palette.text}; font-size: 11px;")
         self._more_btn.setStyleSheet(
             f"QPushButton {{ background: transparent; color: {palette.accent}; border: none; "
-            "font-size: 11px; font-weight: 600; padding: 2px 4px; }}"
+            "font-size: 11px; font-weight: 600; padding: 2px 4px; }"
             "QPushButton:hover { text-decoration: underline; }"
         )
 
