@@ -16,7 +16,10 @@ from friday.core.chat_engine import ChatEngine, PageFetcher
 from friday.core.config import AssistantConfig, load_config
 from friday.core.lifecycle import AppLifecycle
 from friday.core.memory_manager import MemoryManager
+from friday.core.reminders.store import ReminderStore
 from friday.core.stats import ResourceStats, collect_stats, format_stats, get_process_ram_mb
+from friday.core.tasks.service import TaskService
+from friday.core.tasks.store import TaskStore
 from friday.interfaces.llm import ChatMessage, LLMBackend
 from friday.interfaces.search import PageContent, SearchProvider
 
@@ -57,6 +60,7 @@ async def run_chat_loop(
     logger: logging.Logger | None = None,
     user_config_path: Optional[Path] = None,
     memory_manager: MemoryManager | None = None,
+    task_service: TaskService | None = None,
 ) -> list[ChatMessage]:
     """Run an interactive streaming chat loop backed by ChatEngine."""
     reader = read_input or _default_input
@@ -74,6 +78,7 @@ async def run_chat_loop(
         system_prompt=system_prompt,
         logger=log,
         memory_manager=memory_manager,
+        task_service=task_service,
         user_config_path=user_config_path,
     )
     persona_name = engine.persona_name
@@ -160,6 +165,8 @@ async def run_chat_loop(
             log.warning("Exit memory extraction skipped (%s): %s", type(exc).__name__, exc)
         if memory_manager is not None and memory_manager.store is not None:
             memory_manager.store.close()
+        if task_service is not None:
+            task_service.store.close()
         await backend.unload()
 
     return engine.get_history()
@@ -176,6 +183,10 @@ async def _run_chat_session(config_path: Optional[Path], debug: bool) -> None:
         backend = lifecycle.get_active_llm()
         search_provider = lifecycle.get_active_search()
         memory_mgr = MemoryManager(lifecycle.get_memory_store(), lifecycle.config.memory)
+        rem_store = ReminderStore(lifecycle.paths.data_dir / "friday_wellness.db")
+        rem_store.initialize(lifecycle.config.wellness)
+        task_store = TaskStore(lifecycle.paths.data_dir / "friday_tasks.db")
+        task_svc = TaskService(task_store, reminder_store=rem_store, config=lifecycle.config.tasks)
         lifecycle.touch_activity()
         await run_chat_loop(
             backend,
@@ -186,6 +197,7 @@ async def _run_chat_session(config_path: Optional[Path], debug: bool) -> None:
             logger=lifecycle.logger,
             user_config_path=config_path or lifecycle.paths.user_config_file,
             memory_manager=memory_mgr,
+            task_service=task_svc,
         )
     finally:
         await lifecycle.shutdown()

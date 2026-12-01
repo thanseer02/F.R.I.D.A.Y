@@ -283,13 +283,9 @@ class TasksView(QWidget):
             return
 
         now = datetime.now()
-        for task in self._tasks:
+        for task in self._tasks[:200]:
             row = QFrame(self._tasks_body)
             row.setObjectName("TaskRow")
-            row.setStyleSheet(
-                f"QFrame#TaskRow {{ background: {p.surface_alt}; border: 1px solid {p.border}; "
-                "border-radius: 6px; }}"
-            )
             rl = QHBoxLayout(row)
             rl.setContentsMargins(6, 5, 6, 5)
             rl.setSpacing(5)
@@ -306,11 +302,12 @@ class TasksView(QWidget):
             mid.setSpacing(2)
 
             title_lbl = QLabel(task.title, row)
+            title_lbl.setObjectName("RowTitleDone" if task.done else "RowTitle")
             title_lbl.setWordWrap(True)
-            title_style = f"color: {p.text_muted if task.done else p.text}; font-size: {font_px}px; border: none;"
             if task.done:
-                title_style += " text-decoration: line-through;"
-            title_lbl.setStyleSheet(title_style)
+                f = title_lbl.font()
+                f.setStrikeOut(True)
+                title_lbl.setFont(f)
             mid.addWidget(title_lbl)
 
             meta_row = QHBoxLayout()
@@ -320,21 +317,13 @@ class TasksView(QWidget):
             if badge is not None:
                 badge_text, kind = badge
                 badge_lbl = QLabel(badge_text, row)
-                if kind == "overdue":
-                    badge_lbl.setStyleSheet(
-                        "background: #f59e0b; color: #111827; border-radius: 4px; "
-                        f"padding: 1px 5px; font-size: {max(9, font_px - 1)}px; font-weight: 600; border: none;"
-                    )
-                elif kind == "today":
-                    badge_lbl.setStyleSheet(
-                        f"background: {p.accent}; color: {p.accent_text}; border-radius: 4px; "
-                        f"padding: 1px 5px; font-size: {max(9, font_px - 1)}px; font-weight: 600; border: none;"
-                    )
-                else:
-                    badge_lbl.setStyleSheet(
-                        f"background: {p.surface}; color: {p.text_muted}; border: 1px solid {p.border}; "
-                        f"border-radius: 4px; padding: 1px 5px; font-size: {max(9, font_px - 1)}px;"
-                    )
+                badge_lbl.setObjectName(
+                    "BadgeOverdue"
+                    if kind == "overdue"
+                    else "BadgeToday"
+                    if kind == "today"
+                    else "BadgeFuture"
+                )
                 meta_row.addWidget(badge_lbl)
 
             sub_parts: list[str] = []
@@ -344,9 +333,7 @@ class TasksView(QWidget):
                 sub_parts.append(task.recurrence)
             if sub_parts:
                 sub_lbl = QLabel(" · ".join(sub_parts), row)
-                sub_lbl.setStyleSheet(
-                    f"color: {p.text_muted}; font-size: {max(9, font_px - 1)}px; border: none;"
-                )
+                sub_lbl.setObjectName("RowMuted")
                 meta_row.addWidget(sub_lbl)
             meta_row.addStretch(1)
             mid.addLayout(meta_row)
@@ -354,30 +341,27 @@ class TasksView(QWidget):
 
             if task.due_at is not None and not task.done and task.id is not None:
                 snz_btn = QPushButton("+10m", row)
+                snz_btn.setObjectName("RowBtn")
                 snz_btn.setFixedHeight(22)
                 snz_btn.setToolTip("Snooze task 10 minutes")
-                snz_btn.setStyleSheet(
-                    f"QPushButton {{ background: {p.surface}; color: {p.text_muted}; "
-                    f"border: 1px solid {p.border}; border-radius: 5px; padding: 1px 4px; "
-                    f"font-size: {max(9, font_px - 1)}px; }}"
-                )
                 tid = task.id
                 snz_btn.clicked.connect(lambda _c=False, i=tid: self.task_snoozed.emit(i))
                 rl.addWidget(snz_btn, alignment=Qt.AlignmentFlag.AlignTop)
 
             del_btn = QPushButton("✕", row)
+            del_btn.setObjectName("RowDelBtn")
             del_btn.setFixedSize(22, 22)
             del_btn.setToolTip("Delete task")
-            del_btn.setStyleSheet(
-                f"QPushButton {{ background: {p.surface}; color: {p.text_muted}; "
-                f"border: 1px solid {p.border}; border-radius: 5px; font-size: {max(9, font_px - 1)}px; }}"
-                f"QPushButton:hover {{ color: {p.danger}; border-color: {p.danger}; }}"
-            )
             if task.id is not None:
                 tid = task.id
                 del_btn.clicked.connect(lambda _c=False, i=tid: self.task_deleted.emit(i))
             rl.addWidget(del_btn, alignment=Qt.AlignmentFlag.AlignTop)
             self._tasks_layout.addWidget(row)
+
+        if len(self._tasks) > 200:
+            cap_lbl = QLabel(f"Showing first 200 of {len(self._tasks)} tasks.", self._tasks_body)
+            cap_lbl.setObjectName("RowMuted")
+            self._tasks_layout.addWidget(cap_lbl)
 
         self._tasks_layout.addStretch(1)
 
@@ -395,18 +379,14 @@ class TasksView(QWidget):
                 "No matching notes." if self.current_note_query() else "No notes saved yet.",
                 self._notes_body,
             )
-            empty.setStyleSheet(f"color: {p.text_muted}; font-size: {font_px}px; padding: 6px;")
+            empty.setObjectName("RowMuted")
             self._notes_layout.addWidget(empty)
             self._notes_layout.addStretch(1)
             return
 
-        for note in self._notes:
+        for note in self._notes[:200]:
             row = QFrame(self._notes_body)
             row.setObjectName("NoteRow")
-            row.setStyleSheet(
-                f"QFrame#NoteRow {{ background: {p.surface_alt}; border: 1px solid {p.border}; "
-                "border-radius: 6px; }}"
-            )
             rl = QHBoxLayout(row)
             rl.setContentsMargins(6, 5, 6, 5)
             rl.setSpacing(4)
@@ -415,42 +395,28 @@ class TasksView(QWidget):
             col.setContentsMargins(0, 0, 0, 0)
             col.setSpacing(2)
             t_lbl = QLabel(note.title, row)
+            t_lbl.setObjectName("RowTitleBold")
             t_lbl.setWordWrap(True)
-            t_lbl.setStyleSheet(
-                f"color: {p.text}; font-size: {font_px}px; font-weight: 600; border: none;"
-            )
             col.addWidget(t_lbl)
             if note.body and note.body != note.title:
                 b_lbl = QLabel(note.body[:160], row)
+                b_lbl.setObjectName("RowMuted")
                 b_lbl.setWordWrap(True)
-                b_lbl.setStyleSheet(
-                    f"color: {p.text_muted}; font-size: {max(9, font_px - 1)}px; border: none;"
-                )
                 col.addWidget(b_lbl)
             if note.tags:
                 tag_lbl = QLabel(" ".join(f"#{t}" for t in note.tags), row)
-                tag_lbl.setStyleSheet(
-                    f"color: {p.accent}; font-size: {max(9, font_px - 1)}px; border: none;"
-                )
+                tag_lbl.setObjectName("RowTag")
                 col.addWidget(tag_lbl)
             rl.addLayout(col, stretch=1)
 
             edit_btn = QPushButton("Edit", row)
+            edit_btn.setObjectName("RowBtn")
             edit_btn.setFixedHeight(22)
-            edit_btn.setStyleSheet(
-                f"QPushButton {{ background: {p.surface}; color: {p.text}; "
-                f"border: 1px solid {p.border}; border-radius: 5px; padding: 1px 6px; "
-                f"font-size: {max(9, font_px - 1)}px; }}"
-            )
             edit_btn.clicked.connect(lambda _c=False, n=note: self._prompt_edit_note(n))
 
             del_btn = QPushButton("✕", row)
+            del_btn.setObjectName("RowDelBtn")
             del_btn.setFixedSize(22, 22)
-            del_btn.setStyleSheet(
-                f"QPushButton {{ background: {p.surface}; color: {p.text_muted}; "
-                f"border: 1px solid {p.border}; border-radius: 5px; font-size: {max(9, font_px - 1)}px; }}"
-                f"QPushButton:hover {{ color: {p.danger}; border-color: {p.danger}; }}"
-            )
             if note.id is not None:
                 nid = note.id
                 del_btn.clicked.connect(lambda _c=False, i=nid: self.note_deleted.emit(i))
@@ -459,11 +425,40 @@ class TasksView(QWidget):
             rl.addWidget(del_btn, alignment=Qt.AlignmentFlag.AlignTop)
             self._notes_layout.addWidget(row)
 
+        if len(self._notes) > 200:
+            cap_lbl = QLabel(f"Showing first 200 of {len(self._notes)} notes.", self._notes_body)
+            cap_lbl.setObjectName("RowMuted")
+            self._notes_layout.addWidget(cap_lbl)
+
         self._notes_layout.addStretch(1)
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
         m = self._metrics
+        font_px = max(10, m.chip_font_size)
+        small_px = max(9, font_px - 1)
+        row_sheet = (
+            f"QFrame#TaskRow, QFrame#NoteRow {{ background-color: {palette.surface_alt}; "
+            f"border: 1px solid {palette.border}; border-radius: 6px; }}"
+            f"QLabel#RowTitle {{ color: {palette.text}; font-size: {font_px}px; border: none; }}"
+            f"QLabel#RowTitleDone {{ color: {palette.text_muted}; font-size: {font_px}px; border: none; }}"
+            f"QLabel#RowTitleBold {{ color: {palette.text}; font-size: {font_px}px; font-weight: 600; border: none; }}"
+            f"QLabel#RowMuted {{ color: {palette.text_muted}; font-size: {small_px}px; border: none; }}"
+            f"QLabel#RowTag {{ color: {palette.accent}; font-size: {small_px}px; border: none; }}"
+            f"QLabel#BadgeOverdue {{ background-color: #f59e0b; color: #111827; border-radius: 4px; "
+            f"padding: 1px 5px; font-size: {small_px}px; font-weight: 600; border: none; }}"
+            f"QLabel#BadgeToday {{ background-color: {palette.accent}; color: {palette.accent_text}; "
+            f"border-radius: 4px; padding: 1px 5px; font-size: {small_px}px; font-weight: 600; border: none; }}"
+            f"QLabel#BadgeFuture {{ background-color: {palette.surface}; color: {palette.text_muted}; "
+            f"border: 1px solid {palette.border}; border-radius: 4px; padding: 1px 5px; font-size: {small_px}px; }}"
+            f"QPushButton#RowBtn {{ background-color: {palette.surface}; color: {palette.text}; "
+            f"border: 1px solid {palette.border}; border-radius: 5px; padding: 1px 5px; font-size: {small_px}px; }}"
+            f"QPushButton#RowDelBtn {{ background-color: {palette.surface}; color: {palette.text_muted}; "
+            f"border: 1px solid {palette.border}; border-radius: 5px; font-size: {small_px}px; }}"
+            f"QPushButton#RowDelBtn:hover {{ color: {palette.danger}; border-color: {palette.danger}; }}"
+        )
+        self._tasks_body.setStyleSheet(row_sheet)
+        self._notes_body.setStyleSheet(row_sheet)
         btn_css = (
             f"QPushButton {{ background: {palette.surface_alt}; color: {palette.text}; "
             f"border: 1px solid {palette.border}; border-radius: 6px; padding: 3px 8px; "

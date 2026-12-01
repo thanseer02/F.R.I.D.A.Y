@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Coroutine
 import contextlib
+from datetime import datetime
+import json
 import logging
 from pathlib import Path
 import threading
@@ -23,6 +25,8 @@ from friday.core.stats import (
     format_tooltip_summary,
     unload_loaded_model,
 )
+from friday.core.tasks.parser import parse_relative_datetime
+from friday.core.tasks.service import TaskService
 from friday.interfaces.llm import LLMBackend
 from friday.interfaces.search import SearchProvider
 
@@ -42,6 +46,10 @@ class ChatWorker(QThread):
     reminders_updated = Signal()
     address_changed = Signal()
     memories_updated = Signal()
+    tasks_updated = Signal()
+    tasks_snapshot_ready = Signal(list, list, int, int, int)  # tasks, notes, due_today, overdue, badge_count
+    task_action_completed = Signal(dict)
+    tasks_status_message = Signal(str)
     chat_cleared = Signal()
 
     def __init__(
@@ -55,6 +63,7 @@ class ChatWorker(QThread):
         reminder_store: ReminderStore | None = None,
         address_book: AddressBook | None = None,
         memory_manager: MemoryManager | None = None,
+        task_service: TaskService | None = None,
         user_config_path: Path | None = None,
         parent: Any | None = None,
     ) -> None:
@@ -69,9 +78,11 @@ class ChatWorker(QThread):
             reminder_store=reminder_store,
             address_book=address_book,
             memory_manager=memory_manager,
+            task_service=task_service,
             user_config_path=user_config_path,
             on_address_changed=self.address_changed.emit,
             on_memory_changed=self.memories_updated.emit,
+            on_tasks_changed=self.tasks_updated.emit,
         )
         self._stats_monitor = StatsMonitor(
             host=self.engine.ollama_host,
@@ -149,6 +160,177 @@ class ChatWorker(QThread):
         """Ask Ollama to unload ``model_name`` now (keep_alive=0), then refresh stats."""
         self._submit(self._free_memory_and_refresh(model_name))
 
+    def request_tasks_snapshot(self, include_done: bool = True, note_query: str = "") -> None:
+        """Load tasks, notes, and counts off the UI thread."""
+        if not self.isRunning() and self._loop is None:
+            return
+        self._submit(self._load_tasks_snapshot(include_done, note_query))
+
+    def add_task_quick(self, raw_text: str, include_done: bool = True, note_query: str = "") -> None:
+        self._submit(self._add_task_quick(raw_text, include_done, note_query))
+
+    def toggle_task(self, task_id: int, done: bool, include_done: bool = True, note_query: str = "") -> None:
+        self._submit(self._toggle_task(task_id, done, include_done, note_query))
+
+    def snooze_task(self, task_id: int, minutes: int = 10, include_done: bool = True, note_query: str = "") -> None:
+        self._submit(self._snooze_task(task_id, minutes, include_done, note_query))
+
+    def delete_task(self, task_id: int, include_done: bool = True, note_query: str = "") -> None:
+        self._submit(self._delete_task(task_id, include_done, note_query))
+
+    def complete_task_by_reminder(self, reminder_id: int, include_done: bool = True, note_query: str = "") -> None:
+        self._submit(self._complete_task_by_reminder(reminder_id, include_done, note_query))
+
+    def snooze_task_by_reminder(self, reminder_id: int, minutes: int = 10, include_done: bool = True, note_query: str = "") -> None:
+        self._submit(self._snooze_task_by_reminder(reminder_id, minutes, include_done, note_query))
+
+    def add_note_quick(self, raw_text: str, include_done: bool = True, note_query: str = "") -> None:
+        self._submit(self._add_note_quick(raw_text, include_done, note_query))
+
+    def edit_note(self, note_id: int, title: str, body: str, include_done: bool = True, note_query: str = "") -> None:
+        self._submit(self._edit_note(note_id, title, body, include_done, note_query))
+
+    def delete_note(self, note_id: int, include_done: bool = True, note_query: str = "") -> None:
+        self._submit(self._delete_note(note_id, include_done, note_query))
+
+    def export_tasks_notes(self, fmt: str, file_path: str) -> None:
+        self._submit(self._export_tasks_notes(fmt, file_path))
+
+    async def _emit_tasks_snapshot(self, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+
+        def _read() -> tuple[list[Any], list[Any], int, int, int]:
+            tasks = svc.store.list_tasks(include_done=include_done, limit=500)
+            notes = svc.store.list_notes(query=note_query, limit=500)
+            due_today, overdue = svc.store.count_due_today_and_overdue(datetime.now())
+            return tasks, notes, due_today, overdue, due_today + overdue
+
+        tasks, notes, due_today, overdue, badge = await asyncio.to_thread(_read)
+        self.tasks_snapshot_ready.emit(tasks, notes, due_today, overdue, badge)
+
+    async def _load_tasks_snapshot(self, include_done: bool, note_query: str) -> None:
+        await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _add_task_quick(self, raw_text: str, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+
+        def _do() -> bool:
+            due_at, recurrence, clean_title = parse_relative_datetime(raw_text, now=svc._clock())
+            title = clean_title.strip(" ,.;:-") or raw_text.strip()
+            t = svc.create_task(title, due_at=due_at, recurrence=recurrence)
+            return t.reminder_id is not None
+
+        has_rem = await asyncio.to_thread(_do)
+        if has_rem:
+            self.reminders_updated.emit()
+        self.tasks_updated.emit()
+        await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _toggle_task(self, task_id: int, done: bool, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+        res = await asyncio.to_thread(svc.complete_task, task_id, done=done)
+        self.reminders_updated.emit()
+        self.tasks_updated.emit()
+        if res is not None and done:
+            self.task_action_completed.emit({"completed": True, "all_today_done": res.all_today_done})
+        await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _snooze_task(self, task_id: int, minutes: int, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+        await asyncio.to_thread(svc.snooze_task, task_id, minutes=minutes)
+        self.reminders_updated.emit()
+        self.tasks_updated.emit()
+        await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _delete_task(self, task_id: int, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+        await asyncio.to_thread(svc.delete_task, task_id)
+        self.reminders_updated.emit()
+        self.tasks_updated.emit()
+        await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _complete_task_by_reminder(self, reminder_id: int, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+        res = await asyncio.to_thread(svc.complete_by_reminder_id, reminder_id)
+        if res is not None:
+            self.tasks_updated.emit()
+            self.task_action_completed.emit({"completed": True, "all_today_done": res.all_today_done})
+            await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _snooze_task_by_reminder(self, reminder_id: int, minutes: int, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+        updated = await asyncio.to_thread(svc.snooze_by_reminder_id, reminder_id, minutes=minutes)
+        if updated is not None:
+            self.tasks_updated.emit()
+            await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _add_note_quick(self, raw_text: str, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+
+        def _do() -> None:
+            parts = raw_text.strip()
+            tags = [w[1:] for w in parts.split() if w.startswith("#") and len(w) > 1]
+            clean = " ".join(w for w in parts.split() if not w.startswith("#")).strip()
+            if " - " in clean:
+                t, b = clean.split(" - ", 1)
+            else:
+                t, b = clean, ""
+            svc.store.add_note(t.strip() or clean, body=b.strip(), tags=tags)
+
+        await asyncio.to_thread(_do)
+        self.tasks_updated.emit()
+        await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _edit_note(self, note_id: int, title: str, body: str, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+        await asyncio.to_thread(svc.store.update_note, note_id, title=title, body=body)
+        self.tasks_updated.emit()
+        await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _delete_note(self, note_id: int, include_done: bool, note_query: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+        await asyncio.to_thread(svc.store.delete_note, note_id)
+        self.tasks_updated.emit()
+        await self._emit_tasks_snapshot(include_done, note_query)
+
+    async def _export_tasks_notes(self, fmt: str, file_path: str) -> None:
+        svc = self.engine.task_service
+        if svc is None:
+            return
+
+        def _write() -> None:
+            target = Path(file_path)
+            if fmt == "md":
+                target.write_text(svc.store.export_markdown(), encoding="utf-8")
+            else:
+                target.write_text(
+                    json.dumps(svc.store.export_json(), indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+
+        await asyncio.to_thread(_write)
+        self.tasks_status_message.emit(f"Exported {fmt.upper()} to {Path(file_path).name}.")
+
     async def _sample_stats(self) -> None:
         snapshot = await self._stats_monitor.sample(
             last_reply=self.engine.last_reply_stats,
@@ -212,10 +394,19 @@ class ChatWorker(QThread):
                         str(event.data.get("message") or "Ollama isn't running.")
                     )
                 elif event.type == "done":
-                    if event.data.get("reminder_command"):
+                    if event.data.get("reminder_command") or event.data.get("reminder_changed"):
                         self.reminders_updated.emit()
                     if event.data.get("memory_command"):
                         self.memories_updated.emit()
+                    if event.data.get("tasks_modified") or event.data.get("notes_modified"):
+                        self.tasks_updated.emit()
+                    if event.data.get("task_completed"):
+                        self.task_action_completed.emit(
+                            {
+                                "completed": True,
+                                "all_today_done": bool(event.data.get("all_today_done", False)),
+                            }
+                        )
                     self.turn_finished.emit({**event.data, "cancelled": False})
         except asyncio.CancelledError:
             self.turn_finished.emit({"reply": "", "cancelled": True})
@@ -234,6 +425,9 @@ class ChatWorker(QThread):
             if self.engine.memory_manager is not None and self.engine.memory_manager.store is not None:
                 with contextlib.suppress(Exception):
                     self.engine.memory_manager.store.close()
+            if self.engine.task_service is not None:
+                with contextlib.suppress(Exception):
+                    self.engine.task_service.store.close()
             return
 
         async def _teardown() -> None:
@@ -254,3 +448,6 @@ class ChatWorker(QThread):
         if self.engine.memory_manager is not None and self.engine.memory_manager.store is not None:
             with contextlib.suppress(Exception):
                 self.engine.memory_manager.store.close()
+        if self.engine.task_service is not None:
+            with contextlib.suppress(Exception):
+                self.engine.task_service.store.close()

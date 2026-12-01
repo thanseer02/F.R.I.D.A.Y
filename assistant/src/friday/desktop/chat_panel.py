@@ -38,6 +38,7 @@ from friday.desktop.memory_view import MemoryView
 from friday.desktop.reminders_view import RemindersView
 from friday.desktop.settings_view import SettingsView
 from friday.desktop.stats_view import StatsView
+from friday.desktop.tasks_view import TasksView
 from friday.desktop.theme import (
     PANEL_DEFAULT_HEIGHT,
     PANEL_DEFAULT_WIDTH,
@@ -189,6 +190,22 @@ def _create_memory_icon(color_hex: str) -> QIcon:
     return _paint_icon(16, _draw)
 
 
+def _create_tasks_icon(color_hex: str) -> QIcon:
+    def _draw(p: QPainter, _s: int) -> None:
+        c = QColor(color_hex)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(c, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(3, 4, 5, 6)
+        p.drawLine(5, 6, 7, 3)
+        p.drawLine(9, 4, 13, 4)
+        p.drawLine(3, 9, 5, 11)
+        p.drawLine(5, 11, 7, 8)
+        p.drawLine(9, 9, 13, 9)
+        p.drawLine(3, 13, 13, 13)
+
+    return _paint_icon(16, _draw)
+
+
 def _create_close_icon(color_hex: str) -> QIcon:
     def _draw(p: QPainter, _s: int) -> None:
         p.setPen(QPen(QColor(color_hex), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -304,6 +321,7 @@ class ChatPanel(QWidget):
         self._last_anchor_rect: QRect | None = None
         self._all_suggestions: list[str] = []
         self._chips_expanded = False
+        self._task_chip_label: str | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -393,6 +411,20 @@ class ChatPanel(QWidget):
         self._memory_btn.setToolTip("Long-term memory")
         self._memory_btn.clicked.connect(self.show_memory)
 
+        self._tasks_btn = QPushButton("", self._header_bar)
+        self._tasks_btn.setObjectName("HeaderIconBtn")
+        self._tasks_btn.setFixedSize(btn_sz)
+        self._tasks_btn.setIconSize(icon_sz)
+        self._tasks_btn.setToolTip("Tasks & notes")
+        self._tasks_btn.clicked.connect(self.show_tasks)
+
+        self._tasks_badge = QLabel("", self._tasks_btn)
+        self._tasks_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._tasks_badge.setFixedSize(13, 13)
+        self._tasks_badge.move(max(0, m.icon_btn_size - 13), 0)
+        self._tasks_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._tasks_badge.hide()
+
         self._close_btn = QPushButton("", self._header_bar)
         self._close_btn.setObjectName("HeaderIconBtn")
         self._close_btn.setFixedSize(btn_sz)
@@ -402,6 +434,7 @@ class ChatPanel(QWidget):
 
         header.addWidget(self._stats_btn)
         header.addWidget(self._reminders_btn)
+        header.addWidget(self._tasks_btn)
         header.addWidget(self._memory_btn)
         header.addWidget(self._settings_btn)
         header.addWidget(self._mini_btn)
@@ -482,11 +515,15 @@ class ChatPanel(QWidget):
         self.memory_view = MemoryView(palette, metrics=m, parent=self._root)
         self.memory_view.back_requested.connect(self.show_chat)
 
+        self.tasks_view = TasksView(palette, metrics=m, parent=self._root)
+        self.tasks_view.back_requested.connect(self.show_chat)
+
         self._stack.addWidget(self._chat_page)
         self._stack.addWidget(self.stats_view)
         self._stack.addWidget(self.reminders_view)
         self._stack.addWidget(self.settings_view)
         self._stack.addWidget(self.memory_view)
+        self._stack.addWidget(self.tasks_view)
         self._stack.setCurrentWidget(self._chat_page)
 
         self._apply_size_constraints()
@@ -563,6 +600,7 @@ class ChatPanel(QWidget):
         menu = QMenu(self)
         new_act = menu.addAction("New chat")
         copy_act = menu.addAction("Copy last reply")
+        tasks_act = menu.addAction("Tasks & notes")
         memory_act = menu.addAction("Memory")
         settings_act = menu.addAction("Settings")
         mini_act = menu.addAction("Exit mini mode" if self._mini_mode else "Mini mode")
@@ -575,6 +613,8 @@ class ChatPanel(QWidget):
             self.new_chat_requested.emit()
         elif chosen == copy_act:
             self.copy_last_reply()
+        elif chosen == tasks_act:
+            self.show_tasks()
         elif chosen == memory_act:
             self.show_memory()
         elif chosen == settings_act:
@@ -626,6 +666,25 @@ class ChatPanel(QWidget):
             self.set_mini_mode(False)
         self._stack.setCurrentWidget(self.memory_view)
 
+    def show_tasks(self) -> None:
+        """Switch the panel to the embedded Tasks & Notes view."""
+        if self._mini_mode:
+            self.set_mini_mode(False)
+        self._stack.setCurrentWidget(self.tasks_view)
+
+    def set_tasks_badge(self, count: int) -> None:
+        """Show compact open due-today/overdue counter badge on the Tasks header button."""
+        n = max(0, int(count))
+        if n == 0:
+            self._tasks_badge.clear()
+            self._tasks_badge.hide()
+            self._tasks_btn.setToolTip("Tasks & notes")
+        else:
+            self._tasks_badge.setText("9+" if n > 9 else str(n))
+            self._tasks_badge.show()
+            self._tasks_badge.raise_()
+            self._tasks_btn.setToolTip(f"Tasks & notes ({n} due/overdue)")
+
     def show_chat(self) -> None:
         """Switch the panel back to the chat transcript view."""
         self._stack.setCurrentWidget(self._chat_page)
@@ -640,6 +699,11 @@ class ChatPanel(QWidget):
         self._root.setStyleSheet(build_panel_stylesheet(palette, self._metrics))
         self._stats_btn.setIcon(_create_stats_icon(palette.accent))
         self._reminders_btn.setIcon(_create_reminders_icon(palette.text_muted))
+        self._tasks_btn.setIcon(_create_tasks_icon(palette.text_muted))
+        self._tasks_badge.setStyleSheet(
+            f"background: {palette.accent}; color: {palette.accent_text}; "
+            "border-radius: 6px; font-size: 8px; font-weight: 700;"
+        )
         self._memory_btn.setIcon(_create_memory_icon(palette.text_muted))
         self._settings_btn.setIcon(_create_settings_icon(palette.text_muted))
         self._mini_btn.setIcon(_create_mini_icon(palette.text_muted, self._mini_mode))
@@ -650,6 +714,7 @@ class ChatPanel(QWidget):
         self.reminders_view.apply_theme(palette)
         self.settings_view.apply_theme(palette)
         self.memory_view.apply_theme(palette)
+        self.tasks_view.apply_theme(palette)
         self._render_messages()
 
     def set_always_on_top(self, always_on_top: bool) -> None:
@@ -747,8 +812,12 @@ class ChatPanel(QWidget):
                 else:
                     btn = QPushButton(lbl, self._chips_wrap)
                     btn.setObjectName("ChipBtn")
-                    btn.setToolTip(f"Send: {lbl}")
-                    btn.clicked.connect(lambda _c=False, text=lbl: self._submit_suggestion(text))
+                    if self._task_chip_label and lbl == self._task_chip_label:
+                        btn.setToolTip("Open Tasks & Notes")
+                        btn.clicked.connect(self.show_tasks)
+                    else:
+                        btn.setToolTip(f"Send: {lbl}")
+                        btn.clicked.connect(lambda _c=False, text=lbl: self._submit_suggestion(text))
                     hl.addWidget(btn)
             hl.addStretch(1)
             self._chips_vlayout.addLayout(hl)
@@ -757,7 +826,13 @@ class ChatPanel(QWidget):
         self._chips_expanded = True
         self._rebuild_chip_rows()
 
-    def show_greeting(self, greeting_text: str, suggestions: list[str]) -> None:
+    def show_greeting(
+        self,
+        greeting_text: str,
+        suggestions: list[str],
+        *,
+        task_chip_label: str | None = None,
+    ) -> None:
         """Display UI-only startup greeting and compact clickable suggestion chips."""
         if self._messages:
             return
@@ -770,6 +845,7 @@ class ChatPanel(QWidget):
                 "ui_only": True,
             }
         )
+        self._task_chip_label = task_chip_label
         self._all_suggestions = list(suggestions)
         self._chips_expanded = False
         self._rebuild_chip_rows()

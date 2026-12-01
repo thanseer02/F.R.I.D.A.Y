@@ -24,6 +24,8 @@ from friday.core.memory_manager import MemoryManager, contains_secret
 from friday.core.reminders.store import ReminderStore
 from friday.core.reminders.tips import TipLibrary
 from friday.core.session_state import load_session_state
+from friday.core.tasks.service import TaskService
+from friday.core.tasks.store import TaskStore
 from friday.desktop.animator import CharacterAnimator, CharacterState
 from friday.desktop.bubble import SpeechBubble
 from friday.desktop.character import CharacterWidget, detect_emotion_cue, is_thanks_message
@@ -62,6 +64,7 @@ class DesktopController:
         user_tips_path: Path | None = None,
         user_config_path: Path | None = None,
         memory_store: MemoryStore | None = None,
+        tasks_db_path: Path | None = None,
     ) -> None:
         self.qt_app = qt_app
         self.config = config or AssistantConfig()
@@ -71,8 +74,18 @@ class DesktopController:
         self.palette = resolve_theme(self.config.desktop.theme, qt_app)
         self._last_smalltalk_anim: CharacterState | None = None
         self._last_user_text: str = ""
-        self.reminder_store = ReminderStore(
-            reminder_db_path or Path("friday_wellness.db")
+        resolved_rem_path = reminder_db_path or Path("friday_wellness.db")
+        self.reminder_store = ReminderStore(resolved_rem_path)
+        resolved_tasks_path = tasks_db_path or (
+            resolved_rem_path.parent / "friday_tasks.db"
+            if reminder_db_path is not None
+            else Path("friday_tasks.db")
+        )
+        self.task_store = TaskStore(resolved_tasks_path)
+        self.task_service = TaskService(
+            self.task_store,
+            reminder_store=self.reminder_store,
+            config=self.config.tasks,
         )
         self.tip_library = TipLibrary(user_tips_path=user_tips_path)
 
@@ -110,6 +123,7 @@ class DesktopController:
             reminder_store=self.reminder_store,
             address_book=self.address_book,
             memory_manager=self.memory_manager,
+            task_service=self.task_service,
             user_config_path=self._user_config_path,
         )
         self.character = CharacterWidget(
@@ -167,6 +181,7 @@ class DesktopController:
             bubble=self.bubble,
             session_state_path=state_path,
             address_book=self.address_book,
+            task_summary_fn=self.task_store.count_tasks_for_today_badge,
         )
         self.panel.settings_view.set_values(
             self.address_book.names,
@@ -230,6 +245,17 @@ class DesktopController:
         self.panel.memory_view.delete_requested.connect(self._on_memory_delete_requested)
         self.panel.memory_view.clear_requested.connect(self._on_memory_clear_requested)
         self.panel.memory_view.export_requested.connect(self._on_memory_export_requested)
+        self.panel.tasks_view.visibility_changed.connect(self._on_tasks_visibility_changed)
+        self.panel.tasks_view.show_completed_toggled.connect(lambda _c: self._request_tasks_refresh())
+        self.panel.tasks_view.task_quick_added.connect(self._on_task_quick_added)
+        self.panel.tasks_view.task_toggled.connect(self._on_task_toggled)
+        self.panel.tasks_view.task_snoozed.connect(self._on_task_snoozed)
+        self.panel.tasks_view.task_deleted.connect(self._on_task_deleted)
+        self.panel.tasks_view.note_quick_added.connect(self._on_note_quick_added)
+        self.panel.tasks_view.note_search_changed.connect(lambda _q: self._request_tasks_refresh())
+        self.panel.tasks_view.note_edited.connect(self._on_note_edited)
+        self.panel.tasks_view.note_deleted.connect(self._on_note_deleted)
+        self.panel.tasks_view.export_requested.connect(self.worker.export_tasks_notes)
 
         # Stats sampler & worker signals
         self.stats_sampler.sample_requested.connect(self.worker.request_stats_sample)
@@ -245,6 +271,12 @@ class DesktopController:
         self.worker.reminders_updated.connect(self.reminder_controller.check_and_arm)
         self.worker.address_changed.connect(self._on_address_state_changed)
         self.worker.memories_updated.connect(self._refresh_memory_view_if_open)
+        self.worker.tasks_updated.connect(self._request_tasks_refresh)
+        self.worker.tasks_snapshot_ready.connect(self._on_tasks_snapshot_ready)
+        self.worker.task_action_completed.connect(self._on_task_action_completed)
+        self.worker.tasks_status_message.connect(self.panel.tasks_view.set_status_message)
+        self.reminder_controller.task_reminder_done.connect(self._on_task_reminder_done)
+        self.reminder_controller.task_reminder_snoozed.connect(self._on_task_reminder_snoozed)
 
         # App wake/active check for missed reminders after sleep
         self.qt_app.applicationStateChanged.connect(self._on_app_state_changed)
@@ -262,6 +294,7 @@ class DesktopController:
         self.reminder_controller.start()
         self.greeting_controller.schedule_startup_greeting()
         self.worker.check_status()
+        self._request_tasks_refresh()
 
     def toggle_panel(self) -> None:
         """Open or close the anchored chat panel."""
@@ -383,8 +416,12 @@ class DesktopController:
                 else CharacterState.IDLE
             )
             self._last_smalltalk_anim = target
-        elif phase in {"reminder_command", "address_command", "memory_command"}:
-            self._last_smalltalk_anim = CharacterState.HAPPY
+        elif phase in {"reminder_command", "address_command", "memory_command", "task_command"}:
+            self._last_smalltalk_anim = (
+                CharacterState.VERY_HAPPY
+                if data.get("all_today_done")
+                else CharacterState.HAPPY
+            )
 
     def _on_worker_token(self, token: str) -> None:
         if self._last_smalltalk_anim is not None:
@@ -403,16 +440,23 @@ class DesktopController:
             or data.get("reminder_command")
             or data.get("address_command")
             or data.get("memory_command")
+            or data.get("task_command")
         ):
             # Panel wasn't fed tokens directly if we returned early in _on_worker_token
             self.panel.append_token(str(data.get("reply") or ""))
             reply = self.panel.finish_turn(cancelled=False)
+            pose_override: str | None = None
             if is_thanks_message(self._last_user_text):
                 target = CharacterState.THANKS
+            elif data.get("all_today_done"):
+                target = CharacterState.VERY_HAPPY
+            elif data.get("task_completed"):
+                target = CharacterState.HAPPY
+                pose_override = "task_done"
             else:
                 target = self._last_smalltalk_anim or CharacterState.HAPPY
             self._last_smalltalk_anim = None
-            self.character.set_state(target)
+            self.character.set_state(target, pose_name=pose_override)
             if (not self.panel.isVisible() or self.panel.is_mini_mode) and reply:
                 self.bubble.show_message(
                     reply,
@@ -583,6 +627,107 @@ class DesktopController:
         )
         self.panel.memory_view.set_status_message(f"Exported {len(data)} memories.")
 
+    def _request_tasks_refresh(self) -> None:
+        self.worker.request_tasks_snapshot(
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_tasks_visibility_changed(self, visible: bool) -> None:
+        if visible:
+            self.panel.tasks_view.set_status_message("")
+            self._request_tasks_refresh()
+
+    def _on_tasks_snapshot_ready(
+        self,
+        tasks: list[Any],
+        notes: list[Any],
+        due_today: int,
+        overdue: int,
+        badge_count: int,
+    ) -> None:
+        self.panel.set_tasks_badge(badge_count)
+        self.panel.tasks_view.set_data(
+            tasks,
+            notes,
+            due_today_count=due_today,
+            overdue_count=overdue,
+        )
+
+    def _on_task_quick_added(self, text: str) -> None:
+        self.worker.add_task_quick(
+            text,
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_task_toggled(self, task_id: int, done: bool) -> None:
+        self.worker.toggle_task(
+            task_id,
+            done,
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_task_snoozed(self, task_id: int) -> None:
+        self.worker.snooze_task(
+            task_id,
+            minutes=self.config.wellness.snooze_minutes,
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_task_deleted(self, task_id: int) -> None:
+        self.worker.delete_task(
+            task_id,
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_note_quick_added(self, text: str) -> None:
+        self.worker.add_note_quick(
+            text,
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_note_edited(self, note_id: int, title: str, body: str) -> None:
+        self.worker.edit_note(
+            note_id,
+            title,
+            body,
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_note_deleted(self, note_id: int) -> None:
+        self.worker.delete_note(
+            note_id,
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_task_reminder_done(self, reminder_id: int) -> None:
+        self.worker.complete_task_by_reminder(
+            reminder_id,
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_task_reminder_snoozed(self, reminder_id: int, minutes: int) -> None:
+        self.worker.snooze_task_by_reminder(
+            reminder_id,
+            minutes=minutes,
+            include_done=self.panel.tasks_view.show_completed(),
+            note_query=self.panel.tasks_view.current_note_query(),
+        )
+
+    def _on_task_action_completed(self, info: dict[str, Any]) -> None:
+        if info.get("all_today_done"):
+            self.character.set_state(CharacterState.VERY_HAPPY)
+        elif info.get("completed"):
+            self.character.set_state(CharacterState.HAPPY, pose_name="task_done")
+
     def _on_panel_size_changed(self, width: int, height: int) -> None:
         self._pending_panel_size = (width, height)
         self._save_panel_timer.start()
@@ -634,6 +779,7 @@ class DesktopController:
         self.worker.shutdown()
         if self.memory_store is not None:
             self.memory_store.close()
+        self.task_store.close()
 
     def quit(self) -> None:
         """Quit the desktop application cleanly."""
@@ -693,6 +839,7 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
         position_file = lifecycle.paths.data_dir / "desktop_positions.json"
         session_state_path = lifecycle.paths.data_dir / "session_state.json"
         reminder_db_path = lifecycle.paths.data_dir / "friday_wellness.db"
+        tasks_db_path = lifecycle.paths.data_dir / "friday_tasks.db"
         user_tips_path = lifecycle.paths.data_dir / "user_tips.json"
         controller = DesktopController(
             qt_app=qt_app,
@@ -705,6 +852,7 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
             user_tips_path=user_tips_path,
             user_config_path=config_path or lifecycle.paths.user_config_file,
             memory_store=memory_store,
+            tasks_db_path=tasks_db_path,
         )
         qt_app.aboutToQuit.connect(controller.shutdown)
         controller.start()

@@ -53,7 +53,7 @@ _SHOW_TASKS_RE = re.compile(
 )
 _MY_LIST_RE = re.compile(r"^(?:my\s+)?(?:to-?do|tasks?)\s+list[?.!]*$", re.IGNORECASE)
 _DUE_TODAY_RE = re.compile(
-    r"^(?:what(?:'s|\s+is|\s+are)?\s+due\s+today|(?:show|list)\s+(?:my\s+)?tasks?\s+(?:due\s+)?today|due\s+today)[?.!]*$",
+    r"^(?:what(?:'s|\s+is|\s+are)?\s+due\s+today|(?:(?:show|list)\s+(?:my\s+)?)?tasks?\s+(?:due\s+)?today|due\s+today)[?.!]*$",
     re.IGNORECASE,
 )
 _OVERDUE_RE = re.compile(
@@ -81,7 +81,7 @@ _ADD_TO_LIST_RE = re.compile(
     re.IGNORECASE,
 )
 _PREFIX_TASK_RE = re.compile(
-    r"^(?:(?:to-?do|task)\s*:\s*|add\s+(?:a\s+)?(?:task|to-?do)\s*(?::\s*|\s+to\s+|\s+))(.+)$",
+    r"^(?:(?:to-?do|task)(?:\s*:\s*|\s+(?!is\b|are\b|was\b|means\b))|add\s+(?:a\s+)?(?:task|to-?do)\s*(?::\s*|\s+to\s+|\s+))(.+)$",
     re.IGNORECASE,
 )
 
