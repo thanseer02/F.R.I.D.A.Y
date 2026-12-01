@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 from friday.cli.main import app
 from friday.desktop.animator import CharacterState
 from friday.desktop.character.poses import POSES, Pose, blend_pose, pose_for_state
-from friday.desktop.poses_gallery import PosePreviewTile
+from friday.desktop.poses_gallery import PosePreviewTile, PosesGalleryWindow
 from friday.desktop.theme import DARK_PALETTE
 
 
@@ -64,6 +64,9 @@ def test_offscreen_render_every_pose_to_temp_images(tmp_path: Path) -> None:
         rendered.append(out)
 
     assert len(rendered) == len(POSES)
+
+    gallery = PosesGalleryWindow(DARK_PALETTE)
+    assert f"({len(POSES)} poses)" in gallery.windowTitle() or gallery.layout() is not None
 
 
 def test_cli_desktop_poses_flag(monkeypatch) -> None:

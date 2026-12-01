@@ -29,6 +29,7 @@ from friday.interfaces.llm import LLMBackend
 from friday.interfaces.search import SearchProvider
 from friday.platform.desktop import (
     configure_os_app_behavior,
+    install_qt_signal_wakeup,
     is_os_reduce_motion_enabled,
     stop_process_by_pid,
 )
@@ -464,6 +465,7 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
 
     qt_app = QApplication.instance() or QApplication([])
     qt_app.setQuitOnLastWindowClosed(False)
+    cleanup_signals = install_qt_signal_wakeup(qt_app)
 
     try:
         asyncio.run(lifecycle.startup())
@@ -488,4 +490,5 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
         controller.start()
         return int(qt_app.exec())
     finally:
+        cleanup_signals()
         lock_file.unlock()

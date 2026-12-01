@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import os
+import signal
+import socket
 import subprocess
 import sys
 from typing import Any
@@ -123,3 +126,65 @@ def stop_process_by_pid(pid: int, *, timeout_seconds: float = 3.0) -> bool:
             return False
     except psutil.Error:
         return False
+
+
+def install_qt_signal_wakeup(qt_app: Any) -> Callable[[], None]:
+    """Wake a Qt event loop cleanly on SIGINT/SIGTERM with zero polling timers.
+
+    Returns a cleanup callable that restores prior signal handlers and closes sockets.
+    """
+    from PySide6.QtCore import QSocketNotifier
+
+    try:
+        rsock, wsock = socket.socketpair()
+        rsock.setblocking(False)
+        wsock.setblocking(False)
+    except OSError:
+        return lambda: None
+
+    prev_sigint = signal.getsignal(signal.SIGINT)
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    prev_wakeup_fd = -1
+
+    try:
+        prev_wakeup_fd = signal.set_wakeup_fd(wsock.fileno(), warn_on_full_buffer=False)
+        signal.signal(signal.SIGINT, lambda _s, _f: None)
+        signal.signal(signal.SIGTERM, lambda _s, _f: None)
+    except (ValueError, OSError):
+        rsock.close()
+        wsock.close()
+        return lambda: None
+
+    notifier = QSocketNotifier(rsock.fileno(), QSocketNotifier.Type.Read, qt_app)
+
+    def _on_signal_byte() -> None:
+        notifier.setEnabled(False)
+        try:
+            rsock.recv(1024)
+        except OSError:
+            pass
+        qt_app.quit()
+
+    notifier.activated.connect(_on_signal_byte)
+
+    def _cleanup() -> None:
+        try:
+            notifier.setEnabled(False)
+        except RuntimeError:
+            pass
+        try:
+            signal.set_wakeup_fd(prev_wakeup_fd)
+        except (ValueError, OSError):
+            pass
+        try:
+            signal.signal(signal.SIGINT, prev_sigint)
+            signal.signal(signal.SIGTERM, prev_sigterm)
+        except (ValueError, OSError):
+            pass
+        for sock in (rsock, wsock):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    return _cleanup

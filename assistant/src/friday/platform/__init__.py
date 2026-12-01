@@ -11,6 +11,7 @@ from friday.platform.desktop import (
     configure_os_app_behavior,
     get_character_window_flags,
     get_panel_window_flags,
+    install_qt_signal_wakeup,
     is_os_reduce_motion_enabled,
     stop_process_by_pid,
 )
@@ -27,6 +28,7 @@ __all__ = [
     "get_os_user_first_name",
     "get_panel_window_flags",
     "get_process_rss_mb",
+    "install_qt_signal_wakeup",
     "is_os_reduce_motion_enabled",
     "migrate_legacy_app_data",
     "stop_process_by_pid",

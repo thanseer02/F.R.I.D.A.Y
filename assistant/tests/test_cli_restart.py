@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -11,7 +12,7 @@ from typer.testing import CliRunner
 
 from friday.cli.main import app
 from friday.desktop.app import _acquire_or_restart_lock
-from friday.platform.desktop import stop_process_by_pid
+from friday.platform.desktop import install_qt_signal_wakeup, stop_process_by_pid
 
 
 def test_cli_restart_and_desktop_restart_flags(monkeypatch) -> None:
@@ -76,3 +77,21 @@ def test_stop_process_by_pid_ignores_self_and_missing() -> None:
     assert stop_process_by_pid(os.getpid()) is False
     assert stop_process_by_pid(0) is False
     assert stop_process_by_pid(999_999_999) is True
+
+
+def test_install_qt_signal_wakeup_quits_on_sigint() -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    qt_app = QApplication.instance() or QApplication([])
+    cleanup = install_qt_signal_wakeup(qt_app)
+    try:
+        QTimer.singleShot(20, lambda: os.kill(os.getpid(), signal.SIGINT))
+        QTimer.singleShot(1500, qt_app.quit)
+        started = time.monotonic()
+        qt_app.exec()
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.0
+    finally:
+        cleanup()

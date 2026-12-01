@@ -21,6 +21,7 @@ from friday.desktop.character.poses import POSES, Pose
 from friday.desktop.character.props import PropRenderer
 from friday.desktop.character.widget import build_static_orb_pixmap, paint_character_pose
 from friday.desktop.theme import ThemePalette, resolve_theme
+from friday.platform.desktop import install_qt_signal_wakeup
 
 
 class PosePreviewTile(QFrame):
@@ -110,7 +111,7 @@ class PosesGalleryWindow(QWidget):
         super().__init__()
         self.setWindowTitle("Friday — Pose Gallery")
         self.resize(780, 620)
-        self.setStyleSheet(f"background-color: {palette.panel_bg}; color: {palette.text};")
+        self.setStyleSheet(f"background-color: {palette.bg}; color: {palette.text};")
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
@@ -140,7 +141,11 @@ def launch_poses_gallery(config_path=None) -> int:
     """Open the pose review gallery window (`friday desktop --poses`)."""
     cfg = load_config(user_config_path=config_path)
     qt_app = QApplication.instance() or QApplication([])
+    cleanup_signals = install_qt_signal_wakeup(qt_app)
     palette = resolve_theme(cfg.desktop.theme, qt_app)
     win = PosesGalleryWindow(palette)
     win.show()
-    return int(qt_app.exec())
+    try:
+        return int(qt_app.exec())
+    finally:
+        cleanup_signals()

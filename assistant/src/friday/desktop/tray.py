@@ -22,7 +22,10 @@ def create_tray_icon(palette: ThemePalette) -> QIcon:
     painter.drawEllipse(4, 4, 56, 56)
 
     painter.setPen(QColor("#ffffff"))
-    painter.setFont(QFont("SansSerif", 28, QFont.Weight.Bold))
+    icon_font = QFont(painter.font())
+    icon_font.setPointSize(28)
+    icon_font.setBold(True)
+    painter.setFont(icon_font)
     painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "F")
     painter.end()
     return QIcon(pixmap)

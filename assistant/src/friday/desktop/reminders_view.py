@@ -67,7 +67,9 @@ class _WaterHistoryChart(QWidget):
         chart_h = max(12.0, rect.height() - 22.0)
         base_y = rect.bottom() - 15.0
 
-        painter.setFont(QFont("SansSerif", 8))
+        font = QFont(painter.font())
+        font.setPointSize(8)
+        painter.setFont(font)
         for idx, day in enumerate(self._days):
             cx = rect.left() + 8.0 + idx * slot_w + slot_w / 2.0
             ratio = min(1.0, day.glasses / max_val)
@@ -250,7 +252,7 @@ class RemindersView(QWidget):
             row_widget = QFrame(self)
             row_widget.setStyleSheet(
                 f"QFrame {{ background: {self._palette.bg}; border: 1px solid {self._palette.border}; "
-                "border-radius: 8px; padding: 3px; }}"
+                "border-radius: 8px; padding: 3px; }"
             )
             rl = QHBoxLayout(row_widget)
             rl.setContentsMargins(6, 4, 6, 4)
