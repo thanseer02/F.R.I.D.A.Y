@@ -20,6 +20,7 @@ from friday.core.chat_engine import ChatEngine, PageFetcher
 from friday.core.config import AssistantConfig
 from friday.core.memory_manager import MemoryManager
 from friday.core.reminders.store import ReminderStore
+from friday.core.skills.registry import SkillRegistry
 from friday.core.stats import (
     StatsMonitor,
     collect_stats,
@@ -70,6 +71,7 @@ class ChatWorker(QThread):
         task_service: TaskService | None = None,
         briefing_service: BriefingService | None = None,
         tool_runner: ToolRunner | None = None,
+        skill_registry: SkillRegistry | None = None,
         user_config_path: Path | None = None,
         parent: Any | None = None,
     ) -> None:
@@ -89,7 +91,8 @@ class ChatWorker(QThread):
             task_service=task_service,
             briefing_service=briefing_service,
             tool_runner=tool_runner,
-            tool_confirm_cb=self._confirm_tool if tool_runner is not None else None,
+            tool_confirm_cb=self._confirm_tool if (tool_runner is not None or skill_registry is not None) else None,
+            skill_registry=skill_registry,
             user_config_path=user_config_path,
             on_address_changed=self.address_changed.emit,
             on_memory_changed=self.memories_updated.emit,

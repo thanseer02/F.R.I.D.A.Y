@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from friday.core.address import AddressBook
 from friday.core.config import AssistantConfig
+from friday.core.focus_guard import FocusGuard, FocusPriority
 from friday.core.reminders.models import (
     DueReminder,
     FixedTimesSchedule,
@@ -25,6 +26,7 @@ from friday.core.reminders.scheduler import (
     next_due,
     next_occurrence_for_reminder,
 )
+from friday.core.reminders.state import ReminderStateStore
 from friday.core.reminders.store import ReminderStore
 from friday.core.reminders.tips import TipLibrary, friendly_message_for_reminder
 from friday.desktop.animator import CharacterState
@@ -56,6 +58,8 @@ class ReminderController(QObject):
         clock: Callable[[], datetime] | None = None,
         address_book: AddressBook | None = None,
         on_address_changed: Callable[[], None] | None = None,
+        state_store: ReminderStateStore | None = None,
+        focus_guard: FocusGuard | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -70,6 +74,8 @@ class ReminderController(QObject):
         self._clock = clock or datetime.now
         self._address_book = address_book
         self._on_address_changed = on_address_changed
+        self._state_store = state_store
+        self._focus_guard = focus_guard
 
         # ONE single-shot timer pointing at the next due reminder (no polling!)
         self._next_timer = QTimer(self)
@@ -223,6 +229,21 @@ class ReminderController(QObject):
             self.check_and_arm()
 
     def _present_due(self, reminder: Reminder, due_at: datetime, now: datetime) -> None:
+        if (
+            self._state_store is not None
+            and reminder.id is not None
+            and isinstance(reminder.schedule, FixedTimesSchedule)
+            and self._state_store.fired_today(reminder.id, now.date())
+        ):
+            return
+
+        if self._focus_guard is not None and self._focus_guard.should_defer(FocusPriority.REMINDER):
+            self._focus_guard.defer(FocusPriority.REMINDER, reminder.kind, (reminder, due_at))
+            return
+
+        if self._state_store is not None and reminder.id is not None:
+            self._state_store.mark_fired(reminder.id, now)
+
         reminder.last_fired_at = now
         reminder.snooze_until = None
         if isinstance(reminder.schedule, OneOffSchedule):

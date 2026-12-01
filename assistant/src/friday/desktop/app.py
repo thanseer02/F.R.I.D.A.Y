@@ -16,8 +16,12 @@ from friday import __version__
 from friday.core.address import AddressBook
 from friday.core.briefing.builder import BriefingService
 from friday.core.briefing.cache import BriefingCache
+from friday.core.focus_guard import FocusGuard
+from friday.core.reminders.state import ReminderStateStore
+from friday.core.skills.registry import SkillRegistry
 from friday.core.config import (
     AssistantConfig,
+    ConfigReloader,
     save_briefing_config,
     save_memory_config,
     save_panel_config,
@@ -132,6 +136,21 @@ class DesktopController:
             self.tool_audit_log,
             on_always_allow=self._on_tool_always_allowed,
         )
+        self.config_reloader = ConfigReloader(self._user_config_path)
+        self.focus_guard = FocusGuard()
+        self.reminder_state_store = ReminderStateStore(
+            resolved_rem_path.parent / "reminder_state.json"
+            if reminder_db_path is not None
+            else Path("reminder_state.json")
+        )
+        self.skill_registry = SkillRegistry()
+        self.skill_registry.discover(
+            context={
+                "memory_manager": self.memory_manager,
+                "workspace_config": self.config.workspace,
+                "git_config": self.config.git,
+            }
+        )
 
         rm_cfg = self.config.desktop.reduce_motion
         char_cfg = self.config.desktop.character
@@ -171,6 +190,7 @@ class DesktopController:
             task_service=self.task_service,
             briefing_service=self.briefing_service,
             tool_runner=self.tool_runner,
+            skill_registry=self.skill_registry,
             user_config_path=self._user_config_path,
         )
         self.character = CharacterWidget(
@@ -220,6 +240,8 @@ class DesktopController:
             tray=self.tray,
             address_book=self.address_book,
             on_address_changed=self._on_address_state_changed,
+            state_store=self.reminder_state_store,
+            focus_guard=self.focus_guard,
         )
         self.greeting_controller = GreetingController(
             config=self.config,
@@ -368,6 +390,9 @@ class DesktopController:
         if self.panel.isVisible():
             self.panel.hide()
         else:
+            reloaded = self.config_reloader.reload_if_changed()
+            if reloaded is not None:
+                self.config = reloaded
             self.bubble.hide()
             self.panel.show_chat()
             self.panel.anchor_near(self.character.frameGeometry())
@@ -510,6 +535,7 @@ class DesktopController:
             or data.get("task_command")
             or data.get("briefing_command")
             or data.get("tool_command")
+            or data.get("skill_command")
         ):
             # Panel wasn't fed tokens directly if we returned early in _on_worker_token
             self.panel.append_token(str(data.get("reply") or ""))

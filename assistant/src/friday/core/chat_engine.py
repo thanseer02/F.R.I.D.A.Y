@@ -27,6 +27,7 @@ from friday.core.query_rewriter import rewrite_query
 from friday.core.reminders.parser import execute_reminder_command, parse_reminder_command
 from friday.core.reminders.store import ReminderStore
 from friday.core.router import route_message
+from friday.core.skills.registry import SkillRegistry
 from friday.core.stats import LastReplyMetrics
 from friday.core.tasks.parser import parse_note_summarize_request, parse_task_note_command
 from friday.core.tasks.service import TaskService
@@ -94,6 +95,7 @@ class ChatEngine:
         briefing_service: BriefingService | None = None,
         tool_runner: ToolRunner | None = None,
         tool_confirm_cb: ConfirmCallback | None = None,
+        skill_registry: SkillRegistry | None = None,
     ) -> None:
         self.backend = backend
         self.search_provider = search_provider
@@ -110,6 +112,7 @@ class ChatEngine:
         self.briefing_service = briefing_service
         self.tool_runner = tool_runner
         self.tool_confirm_cb = tool_confirm_cb
+        self.skill_registry = skill_registry
         self._session_started_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         self.address_book = address_book or AddressBook(
             names=self.config.persona.resolved_address_names(),
@@ -480,6 +483,46 @@ class ChatEngine:
                         "tool_command": True,
                         "reminder_changed": tool_intent.tool_name == "set_timer" and res.ok,
                     },
+                )
+                return
+
+        if self.skill_registry is not None:
+            skill_match = self.skill_registry.match(stripped)
+            if skill_match is not None:
+                sk = skill_match.skill
+                if (
+                    sk.risk_level in {"write", "system"}
+                    and self.config.tools.require_confirmation
+                    and self.tool_confirm_cb is not None
+                ):
+                    from friday.interfaces.tool import Tool
+
+                    class _SkillToolProxy(Tool):
+                        name = sk.name
+                        description = f"Run skill {sk.name}"
+                        risk_level = sk.risk_level
+
+                        async def run(self, a: dict[str, Any]) -> Any:
+                            return await sk.run(a)
+
+                    decision = await self.tool_confirm_cb(
+                        _SkillToolProxy(),
+                        skill_match.args,
+                        sk.risk_level == "write",
+                    )
+                    if decision == "deny":
+                        msg = f"Cancelled '{sk.name}'."
+                        yield ChatEvent(type="status", data={"phase": "skill_command", "skill": sk.name})
+                        yield ChatEvent(type="token", data={"text": msg})
+                        yield ChatEvent(type="done", data={"reply": msg, "elapsed": 0.0, "tokens_per_sec": 0.0, "skill_command": True})
+                        return
+
+                sk_res = await sk.run(skill_match.args)
+                yield ChatEvent(type="status", data={"phase": "skill_command", "skill": sk.name})
+                yield ChatEvent(type="token", data={"text": sk_res.output})
+                yield ChatEvent(
+                    type="done",
+                    data={"reply": sk_res.output, "elapsed": 0.0, "tokens_per_sec": 0.0, "skill_command": True},
                 )
                 return
 

@@ -271,6 +271,7 @@ auto_show = false
 | Friday Desktop + Memory (10,000 SQLite FTS5 rows) | ~82–132 MB (2.21 MB DB) | ~102–145 MB | ~0% (closed until queried) | 0.17 ms median FTS5 query |
 | Friday Desktop + Tasks/Notes (500 tasks + 200 notes) | 158.8 MB RSS offscreen Qt (132.0 KB DB) | ~160 MB | 0.01% (single scheduler timer) | 1.21 ms SQLite + FTS5 query |
 | Friday Desktop + Daily Briefing (on-demand) | 124.2 MB | 124.8 MB (fetch+render) | 0.00% (no background timers) | 5.92% during 41 ms fetch |
+| Friday Core + FocusGuard + Skills + ReminderState (idle) | 14.7 MB | — | 0.1% (zero polling) | Low (on-demand only) |
 | Friday Desktop (stats card open, 2s sample) | ~85–135 MB (< 150 MB) | ~105–145 MB (< 150 MB) | < 1% (1 psutil pass / 2s) | Low |
 | Ollama (`llama3.2:3b` Q4) | 0 MB (after `keep_alive`) | ~2.0–2.5 GB | ~0% | High during token generation |
 

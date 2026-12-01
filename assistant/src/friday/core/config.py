@@ -341,6 +341,19 @@ class ToolsSection(BaseModel):
     always_allowed_tools: list[str] = Field(default_factory=list)
 
 
+class WorkspaceSection(BaseModel):
+    """Allowlisted apps and URLs for the 'start my workday' skill."""
+
+    apps: list[str] = Field(default_factory=list)
+    urls: list[str] = Field(default_factory=list)
+
+
+class GitSection(BaseModel):
+    """Allowlisted local git repositories for the read-only git inspector skill."""
+
+    repositories: list[str] = Field(default_factory=list)
+
+
 class AssistantConfig(BaseModel):
     """Validated root configuration model."""
 
@@ -359,6 +372,8 @@ class AssistantConfig(BaseModel):
     tasks: TasksSection = Field(default_factory=TasksSection)
     briefing: BriefingSection = Field(default_factory=BriefingSection)
     tools: ToolsSection = Field(default_factory=ToolsSection)
+    workspace: WorkspaceSection = Field(default_factory=WorkspaceSection)
+    git: GitSection = Field(default_factory=GitSection)
 
 
 def build_system_prompt(persona_name: str) -> str:
@@ -579,3 +594,30 @@ def save_tools_config(
         updates["always_allowed_tools"] = json.dumps(list(always_allowed_tools), ensure_ascii=False)
     if updates:
         _update_toml_section(user_config_path, "tools", updates)
+
+
+class ConfigReloader:
+    """On-demand mtime config reloader (no file-watcher threads or polling)."""
+
+    def __init__(self, user_config_path: Path | None) -> None:
+        self.user_config_path = user_config_path
+        self._last_mtime: float | None = self._read_mtime()
+
+    def _read_mtime(self) -> float | None:
+        if self.user_config_path is None or not self.user_config_path.is_file():
+            return None
+        try:
+            return self.user_config_path.stat().st_mtime
+        except OSError:
+            return None
+
+    def reload_if_changed(self) -> AssistantConfig | None:
+        """Return reloaded ``AssistantConfig`` if ``user_config_path`` changed on disk, else None."""
+        current = self._read_mtime()
+        if current is None or current == self._last_mtime:
+            return None
+        self._last_mtime = current
+        try:
+            return load_config(user_config_path=self.user_config_path)
+        except Exception:
+            return None

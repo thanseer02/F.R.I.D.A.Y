@@ -1,0 +1,14 @@
+# Editable user messages (greetings, reminder text, tips) kept separate from settings.
+
+[greetings]
+morning = "Good morning, {name}! Ready when you are."
+afternoon = "Good afternoon, {name}! How can I help?"
+evening = "Good evening, {name}!"
+
+[reminders]
+water = "Time for some water, {name}."
+stretch = "Stretch break, {name}!"
+eyes = "20-20-20 eye rest, {name}."
+
+[tips]
+extra = []

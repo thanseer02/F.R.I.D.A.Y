@@ -148,3 +148,10 @@ require_confirmation = true
 native_tool_calling = false
 enabled_tools = ["system_info", "set_timer"]
 always_allowed_tools = []
+
+[workspace]
+apps = []
+urls = []
+
+[git]
+repositories = []
