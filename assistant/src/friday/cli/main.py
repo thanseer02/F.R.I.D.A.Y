@@ -49,8 +49,8 @@ app = typer.Typer(
     name="friday",
     help="Friday: lightweight, event-driven local AI assistant.",
     no_args_is_help=True,
-    callback=_root_callback,
 )
+app.callback()(_root_callback)
 
 InputReader = Callable[[str], Awaitable[str]]
 OutputWriter = Callable[[str, bool], None]
@@ -386,6 +386,9 @@ def stats_command(
 
 def main() -> None:
     """Primary CLI entry point (`friday`)."""
+    if "--version" in sys.argv[1:] or "-V" in sys.argv[1:]:
+        typer.echo(f"friday {__version__}")
+        return
     app()
 
 

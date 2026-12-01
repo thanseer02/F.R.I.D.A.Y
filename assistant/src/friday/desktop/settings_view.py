@@ -6,6 +6,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -34,10 +35,12 @@ _FREQ_ITEMS: list[tuple[str, str]] = [
 
 
 class SettingsView(QWidget):
-    """Compact user-addressing settings panel whose edits apply immediately."""
+    """Compact user-addressing & tools settings panel whose edits apply immediately."""
 
     back_requested = Signal()
     address_settings_changed = Signal(list, str, str)  # names, mode, frequency
+    tools_settings_changed = Signal(list, list, list)  # enabled_tools, allowed_folders, allowed_apps
+    activity_requested = Signal()
 
     def __init__(
         self,

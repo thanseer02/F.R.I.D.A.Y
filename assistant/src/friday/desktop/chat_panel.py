@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from friday.desktop.briefing_card import BriefingCard
 from friday.desktop.memory_view import MemoryView
+from friday.desktop.permission_card import PermissionCard
 from friday.desktop.reminders_view import RemindersView
 from friday.desktop.settings_view import SettingsView
 from friday.desktop.stats_view import StatsView
@@ -488,6 +489,9 @@ class ChatPanel(QWidget):
         self._chips_wrap.hide()
         root_layout.addWidget(self._chips_wrap)
 
+        self.permission_card = PermissionCard(palette, metrics=m, parent=self._chat_page)
+        root_layout.addWidget(self.permission_card)
+
         # Input row (32px default up to 3 lines + 28px round Send/Stop button)
         input_row = QHBoxLayout()
         input_row.setContentsMargins(0, 0, 0, 0)
@@ -759,6 +763,7 @@ class ChatPanel(QWidget):
         self.memory_view.apply_theme(palette)
         self.tasks_view.apply_theme(palette)
         self.briefing_card.apply_theme(palette)
+        self.permission_card.apply_theme(palette)
         self._render_messages()
 
     def set_always_on_top(self, always_on_top: bool) -> None:

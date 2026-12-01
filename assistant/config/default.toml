@@ -139,3 +139,12 @@ units = "metric"
 news_topics = ["technology", "world"]
 use_llm_polish = false
 auto_show = false
+
+[tools]
+enabled = true
+allowed_folders = ["~/Documents/Friday"]
+allowed_apps = []
+require_confirmation = true
+native_tool_calling = false
+enabled_tools = ["system_info", "set_timer"]
+always_allowed_tools = []

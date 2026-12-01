@@ -30,6 +30,8 @@ from friday.core.router import route_message
 from friday.core.stats import LastReplyMetrics
 from friday.core.tasks.parser import parse_note_summarize_request, parse_task_note_command
 from friday.core.tasks.service import TaskService
+from friday.core.tools.intent import parse_llm_tool_call, parse_tool_intent
+from friday.core.tools.runner import ConfirmCallback, ToolRunner
 from friday.interfaces.llm import ChatMessage, LLMBackend
 from friday.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
 
@@ -90,6 +92,8 @@ class ChatEngine:
         task_service: TaskService | None = None,
         on_tasks_changed: Callable[[], None] | None = None,
         briefing_service: BriefingService | None = None,
+        tool_runner: ToolRunner | None = None,
+        tool_confirm_cb: ConfirmCallback | None = None,
     ) -> None:
         self.backend = backend
         self.search_provider = search_provider
@@ -104,6 +108,8 @@ class ChatEngine:
         self.task_service = task_service
         self._on_tasks_changed = on_tasks_changed
         self.briefing_service = briefing_service
+        self.tool_runner = tool_runner
+        self.tool_confirm_cb = tool_confirm_cb
         self._session_started_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         self.address_book = address_book or AddressBook(
             names=self.config.persona.resolved_address_names(),
@@ -442,6 +448,37 @@ class ChatEngine:
                         "tokens_per_sec": 0.0,
                         "briefing_command": True,
                         **b_meta,
+                    },
+                )
+                return
+
+        if self.tool_runner is not None and self.config.tools.enabled:
+            tool_intent = parse_tool_intent(stripped)
+            if tool_intent is None and self.config.tools.native_tool_calling:
+                tool_intent = await parse_llm_tool_call(
+                    self.backend,
+                    stripped,
+                    self.tool_runner.registry.ollama_tool_schemas(),
+                )
+            if tool_intent is not None:
+                res = await self.tool_runner.execute(
+                    tool_intent.tool_name,
+                    tool_intent.args,
+                    confirm_cb=self.tool_confirm_cb,
+                )
+                yield ChatEvent(
+                    type="status",
+                    data={"phase": "tool_command", "tool": tool_intent.tool_name, "ok": res.ok},
+                )
+                yield ChatEvent(type="token", data={"text": res.output})
+                yield ChatEvent(
+                    type="done",
+                    data={
+                        "reply": res.output,
+                        "elapsed": 0.0,
+                        "tokens_per_sec": 0.0,
+                        "tool_command": True,
+                        "reminder_changed": tool_intent.tool_name == "set_timer" and res.ok,
                     },
                 )
                 return

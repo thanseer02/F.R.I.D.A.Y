@@ -329,6 +329,18 @@ class BriefingSection(BaseModel):
         return clean
 
 
+class ToolsSection(BaseModel):
+    """Safe local system tools, allowlists, and permission settings."""
+
+    enabled: bool = True
+    allowed_folders: list[str] = Field(default_factory=lambda: ["~/Documents/Friday"])
+    allowed_apps: list[str] = Field(default_factory=list)
+    require_confirmation: bool = True
+    native_tool_calling: bool = False
+    enabled_tools: list[str] = Field(default_factory=lambda: ["system_info", "set_timer"])
+    always_allowed_tools: list[str] = Field(default_factory=list)
+
+
 class AssistantConfig(BaseModel):
     """Validated root configuration model."""
 
@@ -346,6 +358,7 @@ class AssistantConfig(BaseModel):
     memory: MemorySection = Field(default_factory=MemorySection)
     tasks: TasksSection = Field(default_factory=TasksSection)
     briefing: BriefingSection = Field(default_factory=BriefingSection)
+    tools: ToolsSection = Field(default_factory=ToolsSection)
 
 
 def build_system_prompt(persona_name: str) -> str:
@@ -544,3 +557,25 @@ def save_briefing_config(
         updates["units"] = json.dumps(norm)
     if updates:
         _update_toml_section(user_config_path, "briefing", updates)
+
+
+def save_tools_config(
+    user_config_path: Path,
+    *,
+    allowed_folders: list[str] | None = None,
+    allowed_apps: list[str] | None = None,
+    enabled_tools: list[str] | None = None,
+    always_allowed_tools: list[str] | None = None,
+) -> None:
+    """Persist ``[tools]`` allowlists and toggles into user TOML config safely."""
+    updates: dict[str, str] = {}
+    if allowed_folders is not None:
+        updates["allowed_folders"] = json.dumps(list(allowed_folders), ensure_ascii=False)
+    if allowed_apps is not None:
+        updates["allowed_apps"] = json.dumps(list(allowed_apps), ensure_ascii=False)
+    if enabled_tools is not None:
+        updates["enabled_tools"] = json.dumps(list(enabled_tools), ensure_ascii=False)
+    if always_allowed_tools is not None:
+        updates["always_allowed_tools"] = json.dumps(list(always_allowed_tools), ensure_ascii=False)
+    if updates:
+        _update_toml_section(user_config_path, "tools", updates)

@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import sys
+
 import httpx
 from PySide6.QtWidgets import QApplication
-from typer.testing import CliRunner
 
 from friday import __version__
-from friday.cli.main import app
+from friday.cli.main import main
 from friday.firstrun import FirstRunDialog, OllamaStatus, detect_ollama_status
 
 
-def test_cli_version_flag() -> None:
-    res = CliRunner().invoke(app, ["--version"])
-    assert res.exit_code == 0
-    assert f"friday {__version__}" in res.stdout
+def test_cli_version_flag(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(sys, "argv", ["friday", "--version"])
+    main()
+    captured = capsys.readouterr()
+    assert f"friday {__version__}" in captured.out
 
 
 def test_detect_ollama_status_all_four_states(monkeypatch) -> None:
