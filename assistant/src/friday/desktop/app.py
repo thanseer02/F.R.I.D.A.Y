@@ -17,6 +17,7 @@ from friday.desktop.bubble import SpeechBubble
 from friday.desktop.character import CharacterWidget
 from friday.desktop.chat_panel import ChatPanel
 from friday.desktop.greeting_controller import GreetingController
+from friday.desktop.stats_sampler import StatsSampler
 from friday.desktop.theme import resolve_theme
 from friday.desktop.tray import TrayManager
 from friday.desktop.worker import ChatWorker
@@ -72,12 +73,17 @@ class DesktopController:
             self.palette,
             persona_name=self.config.persona.name,
             always_on_top=self.config.desktop.always_on_top,
+            history_samples=self.config.stats.history_samples,
+            high_memory_percent=self.config.stats.high_memory_percent,
         )
         self.bubble = SpeechBubble(
             self.palette,
             always_on_top=self.config.desktop.always_on_top,
         )
         self.tray = TrayManager(self.palette)
+        self.stats_sampler = StatsSampler(
+            interval_seconds=self.config.stats.interval_seconds,
+        )
         self.greeting_controller = GreetingController(
             config=self.config,
             character=self.character,
@@ -102,26 +108,35 @@ class DesktopController:
         # Character interactions
         self.character.clicked.connect(self.toggle_panel)
         self.character.double_clicked.connect(self.new_chat)
+        self.character.hover_started.connect(self.worker.request_tooltip_sample)
         self.character.new_chat_requested.connect(self.new_chat)
+        self.character.show_stats_requested.connect(self.open_stats)
         self.character.search_toggled.connect(self.worker.set_web_search_enabled)
         self.character.always_on_top_toggled.connect(self._on_always_on_top_changed)
         self.character.hide_requested.connect(self.hide_all)
         self.character.quit_requested.connect(self.request_quit)
         self.character.position_changed.connect(self._reanchor_popups)
 
-        # Panel interactions
+        # Panel & stats card interactions
         self.panel.message_submitted.connect(self._on_message_submitted)
         self.panel.stop_requested.connect(self.worker.stop_generation)
         self.panel.new_chat_requested.connect(self.new_chat)
         self.panel.typing_activity.connect(self._on_typing_activity)
+        self.panel.stats_view.visibility_changed.connect(self._on_stats_visibility_changed)
+        self.panel.stats_view.free_memory_requested.connect(self.worker.free_ollama_memory)
+        self.panel.stats_view.high_memory_warning.connect(self._on_high_memory_warning)
 
-        # Worker signals
+        # Stats sampler & worker signals
+        self.stats_sampler.sample_requested.connect(self.worker.request_stats_sample)
+        self.stats_sampler.history_clear_requested.connect(self.worker.clear_stats_history)
         self.worker.status_changed.connect(self._on_worker_status)
         self.worker.token_received.connect(self._on_worker_token)
         self.worker.sources_received.connect(self._on_worker_sources)
         self.worker.turn_finished.connect(self._on_worker_finished)
         self.worker.error_occurred.connect(self._on_worker_error)
         self.worker.status_snapshot.connect(self._on_status_snapshot)
+        self.worker.stats_sampled.connect(self.panel.stats_view.update_snapshot)
+        self.worker.tooltip_sampled.connect(self.character.setToolTip)
 
         # Tray
         self.tray.toggle_requested.connect(self.toggle_visibility)
@@ -142,10 +157,30 @@ class DesktopController:
             self.panel.hide()
         else:
             self.bubble.hide()
+            self.panel.show_chat()
             self.panel.anchor_near(self.character.frameGeometry())
             self.panel.show()
             self.panel.raise_()
             self.worker.check_status()
+
+    def open_stats(self) -> None:
+        """Open the chat panel directly on the live resource stats card."""
+        self.bubble.hide()
+        self.panel.anchor_near(self.character.frameGeometry())
+        self.panel.show()
+        self.panel.show_stats()
+        self.panel.raise_()
+
+    def _on_stats_visibility_changed(self, visible: bool) -> None:
+        if self.config.stats.enabled:
+            self.stats_sampler.set_visible(visible)
+
+    def _on_high_memory_warning(self) -> None:
+        self.bubble.show_message(
+            "Memory is tight, you could close some apps",
+            self.character.frameGeometry(),
+            duration_ms=6000,
+        )
 
     def toggle_visibility(self) -> None:
         """Show or hide the character and panel from the system tray."""
@@ -286,6 +321,7 @@ class DesktopController:
     def shutdown(self) -> None:
         """Stop timers, persist session state, shut down worker, and hide tray cleanly."""
         self._typing_idle_timer.stop()
+        self.stats_sampler.stop()
         self.greeting_controller.stop_timers()
         self.greeting_controller.persist_state()
         self.character.set_paused(True)

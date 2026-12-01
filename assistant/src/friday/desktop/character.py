@@ -32,7 +32,9 @@ class CharacterWidget(QWidget):
 
     clicked = Signal()
     double_clicked = Signal()
+    hover_started = Signal()
     new_chat_requested = Signal()
+    show_stats_requested = Signal()
     search_toggled = Signal(bool)
     always_on_top_toggled = Signal(bool)
     hide_requested = Signal()
@@ -407,6 +409,7 @@ class CharacterWidget(QWidget):
         self.wake_up()
         if self.animator.state == CharacterState.IDLE:
             self.set_state(CharacterState.HOVER)
+        self.hover_started.emit()
         super().enterEvent(event)
 
     def leaveEvent(self, event: Any) -> None:
@@ -470,6 +473,7 @@ class CharacterWidget(QWidget):
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         menu = QMenu(self)
         new_action = menu.addAction("New chat")
+        stats_action = menu.addAction("Show stats")
         search_action = menu.addAction("Search on/off")
         search_action.setCheckable(True)
         search_action.setChecked(self._web_search_enabled)
@@ -485,6 +489,8 @@ class CharacterWidget(QWidget):
         chosen = menu.exec(QCursor.pos())
         if chosen == new_action:
             self.new_chat_requested.emit()
+        elif chosen == stats_action:
+            self.show_stats_requested.emit()
         elif chosen == search_action:
             self._web_search_enabled = search_action.isChecked()
             self.search_toggled.emit(self._web_search_enabled)

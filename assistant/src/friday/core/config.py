@@ -196,6 +196,48 @@ class DesktopSection(BaseModel):
         return lower
 
 
+class StatsSection(BaseModel):
+    """Live desktop stats view sampling and threshold settings."""
+
+    enabled: bool = True
+    interval_seconds: int = Field(default=2, ge=1, le=60)
+    history_samples: int = Field(default=60, ge=10, le=300)
+    high_memory_percent: int = Field(default=90, ge=50, le=99)
+
+
+def _validate_hhmm(value: str) -> str:
+    cleaned = value.strip()
+    parts = cleaned.split(":")
+    if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        raise ValueError(f"Expected HH:MM time string, got '{value}'.")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Invalid HH:MM time '{value}'.")
+    return f"{hour:02d}:{minute:02d}"
+
+
+class WellnessSection(BaseModel):
+    """Local water and break reminder settings."""
+
+    enabled: bool = True
+    active_start: str = "09:00"
+    active_end: str = "22:00"
+    quiet_start: str = "22:30"
+    quiet_end: str = "08:30"
+    water_goal: int = Field(default=8, ge=1, le=24)
+    jitter_minutes: int = Field(default=5, ge=0, le=30)
+    snooze_minutes: int = Field(default=10, ge=1, le=120)
+    os_notifications: bool = True
+    sound: bool = False
+    eye_rest: bool = False
+    daily_summary: bool = True
+
+    @field_validator("active_start", "active_end", "quiet_start", "quiet_end")
+    @classmethod
+    def check_hhmm(cls, value: str) -> str:
+        return _validate_hhmm(value)
+
+
 class AssistantConfig(BaseModel):
     """Validated root configuration model."""
 
@@ -208,6 +250,8 @@ class AssistantConfig(BaseModel):
     search: SearchSection = Field(default_factory=SearchSection)
     router: RouterSection = Field(default_factory=RouterSection)
     desktop: DesktopSection = Field(default_factory=DesktopSection)
+    stats: StatsSection = Field(default_factory=StatsSection)
+    wellness: WellnessSection = Field(default_factory=WellnessSection)
 
 
 def build_system_prompt(persona_name: str) -> str:

@@ -80,3 +80,23 @@ reduce_motion = "auto"
 theme = "system"
 greet_on_start = true
 autostart = false
+
+[stats]
+enabled = true
+interval_seconds = 2
+history_samples = 60
+high_memory_percent = 90
+
+[wellness]
+enabled = true
+active_start = "09:00"
+active_end = "22:00"
+quiet_start = "22:30"
+quiet_end = "08:30"
+water_goal = 8
+jitter_minutes = 5
+snooze_minutes = 10
+os_notifications = true
+sound = false
+eye_rest = false
+daily_summary = true

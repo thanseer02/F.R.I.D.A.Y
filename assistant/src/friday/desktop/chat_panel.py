@@ -5,8 +5,8 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -14,13 +14,29 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QStackedWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
+from friday.desktop.stats_view import StatsView
 from friday.desktop.theme import ThemePalette, build_panel_stylesheet
 from friday.platform.desktop import get_panel_window_flags
+
+
+def _create_stats_icon(color_hex: str) -> QIcon:
+    """Paint a crisp 16x16 graph icon for the Stats header button."""
+    pixmap = QPixmap(16, 16)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color_hex))
+    painter.drawRect(2, 9, 3, 5)
+    painter.drawRect(6, 5, 3, 9)
+    painter.drawRect(10, 2, 3, 12)
+    painter.end()
+    return QIcon(pixmap)
 
 
 class _ChatInputEdit(QPlainTextEdit):
@@ -57,6 +73,8 @@ class ChatPanel(QWidget):
         *,
         persona_name: str = "Friday",
         always_on_top: bool = True,
+        history_samples: int = 60,
+        high_memory_percent: int = 90,
     ) -> None:
         super().__init__(None, get_panel_window_flags(always_on_top))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -76,56 +94,72 @@ class ChatPanel(QWidget):
         self._root.setObjectName("PanelRoot")
         outer.addWidget(self._root)
 
-        root_layout = QVBoxLayout(self._root)
-        root_layout.setContentsMargins(12, 12, 12, 12)
+        root_outer_layout = QVBoxLayout(self._root)
+        root_outer_layout.setContentsMargins(12, 12, 12, 12)
+        root_outer_layout.setSpacing(0)
+
+        self._stack = QStackedWidget(self._root)
+        root_outer_layout.addWidget(self._stack)
+
+        self._chat_page = QWidget(self._root)
+        root_layout = QVBoxLayout(self._chat_page)
+        root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(8)
 
         # Header
         header = QHBoxLayout()
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
-        self._title_label = QLabel(persona_name, self._root)
+        self._title_label = QLabel(persona_name, self._chat_page)
         self._title_label.setObjectName("PanelTitle")
-        self._status_label = QLabel("Ready", self._root)
+        self._status_label = QLabel("Ready", self._chat_page)
         self._status_label.setObjectName("PanelStatus")
         title_col.addWidget(self._title_label)
         title_col.addWidget(self._status_label)
         header.addLayout(title_col)
         header.addStretch(1)
 
-        self._new_btn = QPushButton("New", self._root)
+        self._stats_btn = QPushButton("", self._chat_page)
+        self._stats_btn.setIcon(_create_stats_icon(palette.accent))
+        self._stats_btn.setIconSize(QSize(14, 14))
+        self._stats_btn.setFixedWidth(30)
+        self._stats_btn.setToolTip("Show resource stats")
+        self._stats_btn.clicked.connect(self.show_stats)
+
+        self._new_btn = QPushButton("New", self._chat_page)
         self._new_btn.setToolTip("Start a new chat")
         self._new_btn.clicked.connect(self.new_chat_requested.emit)
 
-        self._copy_btn = QPushButton("Copy", self._root)
+        self._copy_btn = QPushButton("Copy", self._chat_page)
         self._copy_btn.setToolTip("Copy last reply")
         self._copy_btn.clicked.connect(self.copy_last_reply)
 
-        self._close_btn = QPushButton("X", self._root)
+        self._close_btn = QPushButton("X", self._chat_page)
         self._close_btn.setFixedWidth(28)
         self._close_btn.setToolTip("Close (Esc)")
         self._close_btn.clicked.connect(self.hide)
 
+        header.addWidget(self._stats_btn)
         header.addWidget(self._new_btn)
         header.addWidget(self._copy_btn)
         header.addWidget(self._close_btn)
         root_layout.addLayout(header)
 
         # Search indicator pill
-        self._search_pill = QLabel("", self._root)
+        self._search_pill = QLabel("", self._chat_page)
         self._search_pill.setObjectName("SearchPill")
         self._search_pill.setWordWrap(True)
         self._search_pill.hide()
         root_layout.addWidget(self._search_pill)
 
         # Chat transcript view
-        self._chat_view = QTextBrowser(self._root)
+        self._chat_view = QTextBrowser(self._chat_page)
         self._chat_view.setObjectName("ChatView")
         self._chat_view.setOpenExternalLinks(True)
         root_layout.addWidget(self._chat_view, stretch=1)
 
         # Suggestion chips shown under greeting until first user message
-        self._chips_wrap = QWidget(self._root)
+        self._chips_wrap = QWidget(self._chat_page)
         self._chips_layout = QHBoxLayout(self._chips_wrap)
         self._chips_layout.setContentsMargins(0, 0, 0, 0)
         self._chips_layout.setSpacing(4)
@@ -136,7 +170,7 @@ class ChatPanel(QWidget):
         input_row = QHBoxLayout()
         input_row.setSpacing(6)
 
-        self._input = _ChatInputEdit(self._root)
+        self._input = _ChatInputEdit(self._chat_page)
         self._input.setObjectName("PromptInput")
         self._input.setPlaceholderText("Message Friday... (Enter to send)")
         self._input.setFixedHeight(58)
@@ -144,13 +178,13 @@ class ChatPanel(QWidget):
         self._input.typing.connect(self.typing_activity.emit)
         input_row.addWidget(self._input, stretch=1)
 
-        self._send_btn = QPushButton("Send", self._root)
+        self._send_btn = QPushButton("Send", self._chat_page)
         self._send_btn.setObjectName("SendButton")
         self._send_btn.setFixedHeight(58)
         self._send_btn.clicked.connect(self._on_submit)
         input_row.addWidget(self._send_btn)
 
-        self._stop_btn = QPushButton("Stop", self._root)
+        self._stop_btn = QPushButton("Stop", self._chat_page)
         self._stop_btn.setObjectName("StopButton")
         self._stop_btn.setFixedHeight(58)
         self._stop_btn.clicked.connect(self.stop_requested.emit)
@@ -158,13 +192,40 @@ class ChatPanel(QWidget):
         input_row.addWidget(self._stop_btn)
 
         root_layout.addLayout(input_row)
+
+        self.stats_view = StatsView(
+            palette,
+            history_samples=history_samples,
+            high_memory_percent=high_memory_percent,
+            parent=self._root,
+        )
+        self.stats_view.back_requested.connect(self.show_chat)
+
+        self._stack.addWidget(self._chat_page)
+        self._stack.addWidget(self.stats_view)
+        self._stack.setCurrentWidget(self._chat_page)
+
         self.apply_theme(palette)
         self._render_messages()
+
+    def show_stats(self) -> None:
+        """Switch the panel to the embedded resource stats card."""
+        self._stack.setCurrentWidget(self.stats_view)
+
+    def show_chat(self) -> None:
+        """Switch the panel back to the chat transcript view."""
+        self._stack.setCurrentWidget(self._chat_page)
+
+    def is_stats_visible(self) -> bool:
+        """Return True when the panel is visible and showing the stats card."""
+        return self.isVisible() and self._stack.currentWidget() is self.stats_view
 
     def apply_theme(self, palette: ThemePalette) -> None:
         """Apply light or dark stylesheet."""
         self._palette = palette
         self._root.setStyleSheet(build_panel_stylesheet(palette))
+        self._stats_btn.setIcon(_create_stats_icon(palette.accent))
+        self.stats_view.apply_theme(palette)
         self._render_messages()
 
     def set_always_on_top(self, always_on_top: bool) -> None:

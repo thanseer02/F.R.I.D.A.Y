@@ -15,6 +15,7 @@ from friday.core.greetings import match_smalltalk, resolve_user_name
 from friday.core.grounding import build_grounded_messages
 from friday.core.query_rewriter import rewrite_query
 from friday.core.router import route_message
+from friday.core.stats import LastReplyMetrics
 from friday.interfaces.llm import ChatMessage, LLMBackend
 from friday.interfaces.search import PageContent, SearchError, SearchProvider, SearchResult
 
@@ -89,6 +90,7 @@ class ChatEngine:
 
         self.cache = cache or SearchCache(ttl_seconds=float(self.config.search.cache_ttl))
         self.conversation = self._make_conversation()
+        self.last_reply_stats = LastReplyMetrics()
 
     def _make_conversation(self) -> ConversationManager:
         return ConversationManager(
@@ -139,8 +141,19 @@ class ChatEngine:
 
         reply = "".join(chunks)
         elapsed = time.perf_counter() - started
-        est_tokens = max(1, round(len(reply) / 4)) if reply else 0
-        tok_per_sec = est_tokens / max(elapsed, 1e-6)
+        tok_per_sec: float
+        metrics_fn = getattr(self.backend, "last_generation_metrics", None)
+        eval_pair = metrics_fn() if callable(metrics_fn) else None
+        if eval_pair is not None and eval_pair[1] > 0:
+            tok_per_sec = float(eval_pair[0]) / (float(eval_pair[1]) / 1_000_000_000.0)
+        else:
+            est_tokens = max(1, round(len(reply) / 4)) if reply else 0
+            tok_per_sec = est_tokens / max(elapsed, 1e-6)
+
+        self.last_reply_stats = LastReplyMetrics(
+            response_time_s=elapsed,
+            tokens_per_sec=tok_per_sec,
+        )
 
         # Commit only plain user question + assistant answer (never search dumps).
         self.conversation.add_user_message(user_text)

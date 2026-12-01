@@ -170,6 +170,14 @@ start_position = "bottom-right"
 sleep_after_seconds = 120
 reduce_motion = "auto"
 theme = "system"
+greet_on_start = true
+autostart = false
+
+[stats]
+enabled = true
+interval_seconds = 2
+history_samples = 60
+high_memory_percent = 90
 ```
 
 - `model` — Ollama model tag (default `llama3.2:3b`, suited for 8 GB RAM).
@@ -187,7 +195,8 @@ theme = "system"
 | Component | Idle RAM | Active RAM | Idle CPU | Active CPU |
 | :--- | :--- | :--- | :--- | :--- |
 | Friday CLI (`python`) | ~35–50 MB | ~50–120 MB | ~0% | Low (network/parsing) |
-| Friday Desktop (`PySide6`, target) | ~80–130 MB (< 150 MB) | ~100–145 MB (< 150 MB) | < 1% (no idle timers) | Low (<= 30 FPS active only) |
+| Friday Desktop (stats card closed) | ~80–130 MB (< 150 MB) | ~100–145 MB (< 150 MB) | < 1% (no idle timers) | Low (<= 30 FPS active only) |
+| Friday Desktop (stats card open, 2s sample) | ~85–135 MB (< 150 MB) | ~105–145 MB (< 150 MB) | < 1% (1 psutil pass / 2s) | Low |
 | Ollama (`llama3.2:3b` Q4) | 0 MB (after `keep_alive`) | ~2.0–2.5 GB | ~0% | High during token generation |
 
 ### How to Measure

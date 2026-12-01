@@ -13,7 +13,12 @@ from PySide6.QtCore import QThread, Signal
 
 from friday.core.chat_engine import ChatEngine, PageFetcher
 from friday.core.config import AssistantConfig
-from friday.core.stats import collect_stats
+from friday.core.stats import (
+    StatsMonitor,
+    collect_stats,
+    format_tooltip_summary,
+    unload_loaded_model,
+)
 from friday.interfaces.llm import LLMBackend
 from friday.interfaces.search import SearchProvider
 
@@ -27,6 +32,9 @@ class ChatWorker(QThread):
     turn_finished = Signal(dict)
     error_occurred = Signal(str)
     status_snapshot = Signal(dict)
+    stats_sampled = Signal(object)
+    tooltip_sampled = Signal(str)
+    memory_freed = Signal(bool)
     chat_cleared = Signal()
 
     def __init__(
@@ -40,12 +48,17 @@ class ChatWorker(QThread):
         parent: Any | None = None,
     ) -> None:
         super().__init__(parent)
+        cfg = config or AssistantConfig()
         self.engine = ChatEngine(
             backend,
             search_provider=search_provider,
-            config=config,
+            config=cfg,
             page_fetcher=page_fetcher,
             logger=logger,
+        )
+        self._stats_monitor = StatsMonitor(
+            host=self.engine.ollama_host,
+            history_size=cfg.stats.history_samples,
         )
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_ready = threading.Event()
@@ -102,6 +115,41 @@ class ChatWorker(QThread):
     def check_status(self) -> None:
         """Fetch process + Ollama status on demand and emit status_snapshot."""
         self._submit(self._fetch_status())
+
+    def request_stats_sample(self) -> None:
+        """Sample live Friday/Ollama/system metrics on the worker loop."""
+        self._submit(self._sample_stats())
+
+    def request_tooltip_sample(self) -> None:
+        """Take one on-demand sample for the character hover tooltip."""
+        self._submit(self._sample_tooltip())
+
+    def clear_stats_history(self) -> None:
+        """Discard cached sparkline history when stats view closes."""
+        self._stats_monitor.clear_history()
+
+    def free_ollama_memory(self, model_name: str) -> None:
+        """Ask Ollama to unload ``model_name`` now (keep_alive=0), then refresh stats."""
+        self._submit(self._free_memory_and_refresh(model_name))
+
+    async def _sample_stats(self) -> None:
+        snapshot = await self._stats_monitor.sample(
+            last_reply=self.engine.last_reply_stats,
+            record_history=True,
+        )
+        self.stats_sampled.emit(snapshot)
+
+    async def _sample_tooltip(self) -> None:
+        snapshot = await self._stats_monitor.sample(
+            last_reply=self.engine.last_reply_stats,
+            record_history=False,
+        )
+        self.tooltip_sampled.emit(format_tooltip_summary(snapshot))
+
+    async def _free_memory_and_refresh(self, model_name: str) -> None:
+        ok = await unload_loaded_model(self.engine.ollama_host, model_name)
+        self.memory_freed.emit(ok)
+        await self._sample_stats()
 
     async def _clear_chat(self) -> None:
         if self._active_task is not None and not self._active_task.done():
