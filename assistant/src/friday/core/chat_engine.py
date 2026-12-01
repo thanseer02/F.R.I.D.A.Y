@@ -174,11 +174,30 @@ class ChatEngine:
                 yield ChatEvent(type="token", data={"text": chunk})
         except Exception as exc:
             self.logger.error("LLM generation failed (%s): %s", type(exc).__name__, exc)
-            err_msg = format_error_message(
-                "the local LLM failed to respond. Is Ollama running?",
-                address_book=self.address_book,
-                ollama_offline=True,
+            detail_low = f"{type(exc).__name__}: {exc}".lower()
+            is_conn = any(
+                tok in detail_low
+                for tok in ("connecterror", "connectionerror", "connection refused", "connecttimeout", "failed to connect")
             )
+            is_missing_model = "not found" in detail_low or "404" in detail_low
+            if is_conn:
+                err_msg = format_error_message(
+                    "Ollama isn't running.",
+                    address_book=self.address_book,
+                    ollama_offline=True,
+                )
+            elif is_missing_model:
+                err_msg = format_error_message(
+                    f"model '{self.model_name}' wasn't found. Run: ollama pull {self.model_name}",
+                    address_book=self.address_book,
+                    ollama_offline=False,
+                )
+            else:
+                err_msg = format_error_message(
+                    f"Ollama error: {exc}",
+                    address_book=self.address_book,
+                    ollama_offline=False,
+                )
             self._notify_address_changed()
             yield ChatEvent(
                 type="error",

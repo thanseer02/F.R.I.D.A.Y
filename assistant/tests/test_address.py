@@ -180,3 +180,23 @@ def test_settings_view_updates_address_book_immediately() -> None:
     assert ab.names == ["chief", "captain"]
     assert ab.mode == "round_robin"
     assert ab.frequency == "never"
+
+
+class _MissingModelBackend(LLMBackend):
+    async def chat(self, messages: Sequence[ChatMessage], stream: bool = True, **kwargs):
+        raise RuntimeError("model 'llama3.2:3b' not found (status code: 404)")
+        yield ""  # pragma: no cover
+
+    async def unload(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_chat_engine_reports_missing_model_instead_of_offline() -> None:
+    cfg = AssistantConfig()
+    ab = AddressBook(["boss"], frequency="always")
+    engine = ChatEngine(backend=_MissingModelBackend(), config=cfg, address_book=ab)
+    events = [ev async for ev in engine.send_message("Explain gravity", web_search=False)]
+    err_ev = [ev for ev in events if ev.type == "error"][0]
+    assert "ollama pull" in err_ev.data["message"].lower()
+    assert "isn't running" not in err_ev.data["message"].lower()
