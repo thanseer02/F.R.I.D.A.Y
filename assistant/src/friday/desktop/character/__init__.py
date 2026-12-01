@@ -28,11 +28,18 @@ from friday.desktop.character.poses import (
     pose_with_overrides,
 )
 from friday.desktop.character.props import PROP_NAMES, PropRenderer
-from friday.desktop.character.widget import (
-    CharacterWidget,
-    build_static_orb_pixmap,
-    paint_character_pose,
+
+_WIDGET_EXPORTS = frozenset(
+    {"CharacterWidget", "build_static_orb_pixmap", "paint_character_pose"}
 )
+
+
+def __getattr__(name: str):
+    if name in _WIDGET_EXPORTS:
+        from friday.desktop.character import widget
+
+        return getattr(widget, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "CharacterWidget",
