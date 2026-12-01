@@ -11,6 +11,7 @@ from typing import Optional
 
 import typer
 
+from friday import __version__
 from friday.core.briefing.builder import BriefingService
 from friday.core.briefing.cache import BriefingCache
 from friday.core.cache import SearchCache
@@ -25,10 +26,30 @@ from friday.core.tasks.store import TaskStore
 from friday.interfaces.llm import ChatMessage, LLMBackend
 from friday.interfaces.search import PageContent, SearchProvider
 
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"friday {__version__}")
+        raise typer.Exit()
+
+
+def _root_callback(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        callback=_version_callback,
+        is_eager=True,
+        help="Show Friday version and exit.",
+    ),
+) -> None:
+    """Friday CLI."""
+
+
 app = typer.Typer(
     name="friday",
     help="Friday: lightweight, event-driven local AI assistant.",
     no_args_is_help=True,
+    callback=_root_callback,
 )
 
 InputReader = Callable[[str], Awaitable[str]]

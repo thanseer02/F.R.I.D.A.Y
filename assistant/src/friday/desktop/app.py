@@ -7,9 +7,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QLockFile, QTimer, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QLockFile, QTimer, QUrl, Qt
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from friday import __version__
 
 from friday.core.address import AddressBook
 from friday.core.briefing.builder import BriefingService
@@ -315,6 +317,8 @@ class DesktopController:
         # Tray
         self.tray.toggle_requested.connect(self.toggle_visibility)
         self.tray.new_chat_requested.connect(self.new_chat)
+        self.tray.check_updates_requested.connect(self._open_releases_page)
+        self.tray.about_requested.connect(self._show_about_dialog)
         self.tray.quit_requested.connect(self.request_quit)
 
     def start(self) -> None:
@@ -836,6 +840,25 @@ class DesktopController:
             mini_mode=self.panel.is_mini_mode,
         )
 
+    def _open_releases_page(self) -> None:
+        QDesktopServices.openUrl(QUrl("https://github.com/tanseer/friday/releases"))
+
+    def _show_about_dialog(self) -> None:
+        from friday.platform.paths import get_app_paths
+
+        paths = get_app_paths(self.config.app.name)
+        QMessageBox.about(
+            self.character,
+            "About Friday",
+            (
+                f"<b>Friday</b> v{__version__}<br>"
+                "License: MIT<br><br>"
+                f"Config: {paths.config_dir}<br>"
+                f"Data: {paths.data_dir}<br>"
+                f"Logs: {paths.logs_dir}"
+            ),
+        )
+
     def request_quit(self) -> None:
         """Trigger goodbye wave/bubble and persist state, then exit."""
         self.greeting_controller.trigger_goodbye(self.quit)
@@ -933,6 +956,12 @@ def launch_desktop(config_path: Path | None = None, *, restart: bool = False) ->
             briefing_cache_path=briefing_cache_path,
         )
         qt_app.aboutToQuit.connect(controller.shutdown)
+        from friday.firstrun import maybe_run_first_run_check
+
+        maybe_run_first_run_check(
+            controller.worker.engine.model_name,
+            host=controller.worker.engine.ollama_host,
+        )
         controller.start()
         return int(qt_app.exec())
     finally:

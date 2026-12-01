@@ -36,6 +36,8 @@ class TrayManager(QObject):
 
     toggle_requested = Signal()
     new_chat_requested = Signal()
+    check_updates_requested = Signal()
+    about_requested = Signal()
     quit_requested = Signal()
 
     def __init__(self, palette: ThemePalette, parent: Any | None = None) -> None:
@@ -52,6 +54,11 @@ class TrayManager(QObject):
         toggle_action.triggered.connect(self.toggle_requested.emit)
         new_action = menu.addAction("New chat")
         new_action.triggered.connect(self.new_chat_requested.emit)
+        menu.addSeparator()
+        updates_action = menu.addAction("Check for updates")
+        updates_action.triggered.connect(self.check_updates_requested.emit)
+        about_action = menu.addAction("About Friday")
+        about_action.triggered.connect(self.about_requested.emit)
         menu.addSeparator()
         quit_action = menu.addAction("Quit")
         quit_action.triggered.connect(self.quit_requested.emit)
